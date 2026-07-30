@@ -14,6 +14,7 @@
 
 #include <FreeRTOS.h>
 #include <task.h>
+#include <stdint.h>
 
 void vBlueTask(void *pvParameters);
 void vGreenTask(void *pvParameters);
@@ -26,10 +27,20 @@ void vCarCtrlTask(void *pvParameters);
 void vStatsTask(void *pvParameters);
 void vLine8SyncTask(void *pvParameters);
 
+typedef enum {
+    CAR_CTRL_WARMUP = 0,
+    CAR_CTRL_WAIT_START,
+    CAR_CTRL_RUNNING,
+    CAR_CTRL_FINISHED,
+    CAR_CTRL_LINE_LOST
+} CarCtrlState;
+
 /* ── Controller state (read by logger) ── */
 extern float g_ctrl_speed_left;
 extern float g_ctrl_speed_right;
 extern float g_ctrl_err_left;
 extern float g_ctrl_err_right;
+extern volatile CarCtrlState g_ctrl_state;
+extern volatile uint32_t g_ctrl_elapsed_ms;
 
 #endif /* APP_TASKS_H */

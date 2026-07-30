@@ -15,20 +15,20 @@
  *
  *    Board PID speed control:
  *      $mpid:P,I,D#                 — set board internal PID parameters
- *      $spd:M1,M2,M3,M4#            — target speed (encoder counts/10ms)
+ *      $spd:M1,M2,M3,M4#            — target wheel speed (mm/s)
  *
  *    Direct PWM:
- *      $pwm:M1,M2,M3,M4#            — raw PWM (-7200 ~ +7200)
+ *      $pwm:M1,M2,M3,M4#            — raw PWM (-3600 ~ +3600)
  *
  *    Config / Upload:
  *      $mtype:N#  $deadzone:N#  $mline:N#  $mphase:N#  $wdiameter:F#
- *      $upload:ALL,10ms,SPD#       — enable periodic encoder/speed upload
+ *      $upload:ALL,10ms,SPD#         — enable periodic encoder/speed upload
  *
  *    Query:
  *      $read_vol#                    →  $Battery:X.XXV#
  *
  *  Motor mapping (our 2-wheel car uses M2 and M4):
- *    M1=LF  M2=LEFT  M3=RF  M4=RIGHT
+ *    M2=RIGHT, M4=LEFT; positive speed drives both wheels forward.
  */
 
 #ifndef MOTOR_DRIVER_UART_H
@@ -51,25 +51,20 @@ bool cmd_config_tt_encoder(MotorDriverReg *r);
 /* ---- Board PID parameters (sets $mpid:P,I,D#) ---- */
 void motor_send_pid(float kp, float ki, float kd);
 
-/* ---- Speed control (board PID, encoder counts/10ms per motor) ----
+/* ---- Speed control (board PID, target wheel speed in mm/s) ----
  *
  *  Sends $spd:M1,M2,M3,M4#.  M1/M3 should be 0 for our 2-wheel car.
- *  Mapping: M2=LEFT, M4=RIGHT.
- *
- *  Units: encoder counts per 10ms.
- *  Conversion: 1 motor rev = 13 lines × 4 edges × 45 ratio = 2340 counts
- *              mm/s → counts/10ms:  counts_10ms = mm_s × 2340 / 215.2 / 100
- *  For convenience, use motor_send_speed_mm_s() which does this internally.
+ *  Mapping: M2=RIGHT, M4=LEFT.
  */
 void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 
-/* Speed in mm/s — converts to encoder counts and sends $spd: */
+/* Speed in mm/s — maps left to M4 and right to M2, then sends $spd:. */
 void motor_send_speed_mm_s(float left_mm_s, float right_mm_s);
 
 /* ---- Direct PWM (raw, bypasses board PID) ----
  *
  *  Sends $pwm:M1,M2,M3,M4#.  M1/M3 should be 0 for our 2-wheel car.
- *  Range: -7200 ~ +7200.  Deadzone on board is ~1250.
+ *  Range: -3600 ~ +3600.  Deadzone is configured separately on the board.
  */
 void motor_send_pwm(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 

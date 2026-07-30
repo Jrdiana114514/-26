@@ -4,7 +4,7 @@
  *
  *  vBlueTask   — blink blue LED (PB3) @ 750ms
  *  vGreenTask  — blink green LED (PB2) @ 1000ms
- *  vLoggerTask — prints IMU + motor encoder stats via DMA-UART @ 10Hz
+ *  vLoggerTask — prints compact line/motor tuning telemetry via DMA-UART @ 2Hz
  */
 
 #include "include/app_tasks.h"
@@ -48,7 +48,7 @@ void vGreenTask(void *pvParameters)
     }
 }
 
-/* ── Logger task (prio 1): prints IMU + motor encoder stats via DMA-UART @ 10Hz ──
+/* ── Logger task (prio 1): compact line/motor telemetry via DMA-UART @ 2Hz ──
  *
  *  Waits for:
  *   1. g_scanDoneSem  from vI2CScanTask  (I2C bus scan done)
@@ -89,20 +89,11 @@ void vLoggerTask(void *pvParameters)
         unsigned long secs  = ticks / configTICK_RATE_HZ;
         unsigned long ms    = (ticks % configTICK_RATE_HZ) * 1000UL / configTICK_RATE_HZ;
 
-        uint16_t qps   = imu_get_smooth_qps();
-        int16_t  yaw   = imu_get_yaw_deg100();
-        (void) imu_get_pitch_deg100();
-        (void) imu_get_roll_deg100();
-
         /* Motor speed + encoder data — read from shadow register */
         float   spdL_mm_s  = motor_get_speed_left_mm_s();
         float   spdR_mm_s  = motor_get_speed_right_mm_s();
 
-        float dist_left   = motor_get_distance_left_mm();
-        float dist_right  = motor_get_distance_right_mm();
         uint16_t msync    = motor_get_smooth_sync_rate();
-        int32_t enc_total_left  = motor_get_encoder_left();
-        int32_t enc_total_right = motor_get_encoder_right();
         int16_t enc10ms_left  = motor_get_encoder_10ms_left();
         int16_t enc10ms_right = motor_get_encoder_10ms_right();
 
@@ -111,38 +102,28 @@ void vLoggerTask(void *pvParameters)
         int16_t  line_err   = line8_get_error();
         uint8_t  line_mask  = line8_get_mask();
         uint8_t  line_cnt   = line8_get_active_count();
-        uint8_t  lw_val     = line8_get_left_white_val();
-        uint8_t  rw_val     = line8_get_right_white_val();
-
         /* Controller state */
         float ctrl_spdL = g_ctrl_speed_left;
         float ctrl_spdR = g_ctrl_speed_right;
         float ctrl_errL = g_ctrl_err_left;
-        float ctrl_errR = g_ctrl_err_right;
 
         int n = snprintf(buf, sizeof(buf),
-                         "[%lu.%03lus] B:%lu G:%lu | qps:%-3u msync:%-3u | yaw:%7.2f° | "
-                         "spd L:%5.0f R:%5.0f mm/s | "
-                         "10ms L:%+5d R:%+5d | dist L:%.1f R:%.1f mm | enc L:%ld R:%ld | "
-                         "line pos:%4d err:%+4d cnt:%u mask:0x%02X | lw:%u rw:%u | "
-                         "ctrl spd L:%.0f R:%.0f err L:%+.0f R:%+.0f\r\n",
+                         "[%lu.%03lus] state:%u run:%lums | "
+                         "line mask:0x%02X cnt:%u pos:%d err:%+d ctrl:%+.0f | "
+                         "cmd L:%.0f R:%.0f | wheel L:%.0f R:%.0f | "
+                         "d10 L:%+d R:%+d msync:%u\r\n",
                          secs, ms,
-                         (unsigned long) led_get_blue(),
-                         (unsigned long) led_get_green(),
-                         (unsigned int) qps,
-                         (unsigned int) msync,
-                         (double) yaw   / 100.0,
+                         (unsigned int)g_ctrl_state,
+                         (unsigned long)g_ctrl_elapsed_ms,
+                         (unsigned int) line_mask,
+                         (unsigned int) line_cnt,
+                         (int) line_pos,
+                         (int) line_err,
+                         (double) ctrl_errL,
+                         (double) ctrl_spdL, (double) ctrl_spdR,
                          (double) spdL_mm_s, (double) spdR_mm_s,
                          (int) enc10ms_left, (int) enc10ms_right,
-                         (double) dist_left, (double) dist_right,
-                         (long) enc_total_left, (long) enc_total_right,
-                         (int) line_pos, (int) line_err,
-                         (unsigned int) line_cnt,
-                         (unsigned int) line_mask,
-                         (unsigned int) lw_val,
-                         (unsigned int) rw_val,
-                         (double) ctrl_spdL, (double) ctrl_spdR,
-                         (double) ctrl_errL, (double) ctrl_errR);
+                         (unsigned int) msync);
 
         if (n > 0 && (size_t) n < sizeof(buf)) {
             uart_send_async((const uint8_t *) buf, (size_t) n, 0);

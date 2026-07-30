@@ -1,5 +1,6 @@
 # ===== Rust build tool =====
 build_tool/target/
+.cargo/
 
 # ===== TI CCS build outputs =====
 Debug/

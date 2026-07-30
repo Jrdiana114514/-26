@@ -42,11 +42,24 @@ void vMotorInitTask(void *pvParameters)
 {
     (void) pvParameters;
 
-    /* Init UART1 + send stop commands */
-    motor_driver_init();
+    /*
+     * nRST does not reset the separately powered motor board. Retry the
+     * stop/handshake sequence in case it is still emitting an old frame.
+     */
+    bool ok = false;
+    for (uint8_t attempt = 0U; attempt < 3U && !ok; ++attempt) {
+        ok = motor_driver_init();
+        if (!ok) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
 
-    /* Run the TT encoder config sequence */
-    bool ok = cmd_config_tt_encoder(&g_motor_driver_reg);
+    if (ok) {
+        ok = cmd_config_tt_encoder(&g_motor_driver_reg);
+    }
+    if (!ok) {
+        motor_send_stop();
+    }
 
     motor_print_config(ok);
 

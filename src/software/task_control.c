@@ -1,37 +1,29 @@
 /*
  *  ======== task_control.c ========
- *  Control tasks — car speed / steering.
+ *  Safe 100 Hz car controller for the H-problem oval track.
  *
- *  vCarCtrlTask — line-following PID @ 100Hz.
- *    Single PID on the left/right lit-LED difference:
+ *  Boot flow:
+ *    sensor warm-up (20 s) -> wait for a debounced PA18 press -> follow line
+ *    -> enable finish detection after 5 s -> stop on the next A marker.
  *
- *      err         = left_white_val - right_white_val
- *      corr        = Kp*err + Ki*∫err + Kd*Δerr
- *      speed_left  = BASE - corr
- *      speed_right = BASE + corr
- *
- *    white_val: 0-30 per side, counts LIT LEDs (raw==1, off line).
- *    Centered on track: both sides equally lit → err = 0 → straight.
- *
- *    Car drifts LEFT off track:
- *      left side darker → left_white_val drops, right brighter →
- *      err < 0 → corr < 0 → left wheel speeds up, right wheel slows
- *      → car pulls back to the RIGHT, onto the line.
- *
- *    Wheel speed closed loop runs on the motor driver board
- *    (board PID set via motor_send_pid).
+ *  The outer controller is a filtered PD controller.  Integral action is not
+ *  used: the driver board already closes wheel speed internally, while outer
+ *  integral wind-up made the discrete 8-channel line signal oscillate.
  */
 
+#include "ti_msp_dl_config.h"
+
 #include "include/app_tasks.h"
+#include "include/line_follow_logic.h"
 #include "include/motor_driver_uart.h"
 #include "include/motor_driver_reg.h"
 #include "include/line8_reg.h"
-#include "include/XDS110_cdc.h"
 
 #include <FreeRTOS.h>
 #include <task.h>
 #include <semphr.h>
-#include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 /* ---- Semaphores ---- */
 extern SemaphoreHandle_t g_ctrlSyncSem;
@@ -42,12 +34,38 @@ float g_ctrl_speed_right = 0.0f;
 float g_ctrl_err_left    = 0.0f;
 float g_ctrl_err_right   = 0.0f;
 
-/* ---- Line-follow PID (tune on track) ---- */
-#define LF_KP          5.0f    /* mm/s per unit of left/right imbalance */
-#define LF_KI          100.0f
-#define LF_KD          0.0f
-#define LF_BASE_SPEED  300.0f  /* mm/s cruise speed                     */
-#define LF_MAX_SPEED   500.0f  /* mm/s per-wheel clamp                  */
+volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
+volatile uint32_t g_ctrl_elapsed_ms = 0U;
+
+/*
+ * 140 mm/s is the source-guided PD validation speed.  Pololu's QTR guidance
+ * recommends starting with a small base speed, then increasing it only after
+ * the P/D response is stable.
+ */
+#define LF_CRUISE_SPEED_MM_S          140.0f
+#define CONTROL_PERIOD_MS             10U
+#define LINE_SENSOR_WARMUP_MS         20000U
+#define BUTTON_DEBOUNCE_CYCLES        3U
+
+static bool start_button_is_pressed(void)
+{
+    /* PA18 is configured with an internal pull-down: pressed = logic high. */
+    return DL_GPIO_readPins(KEY_PORT, KEY_PIN_18_PIN) != 0U;
+}
+
+static uint32_t elapsed_ms(TickType_t start, TickType_t now)
+{
+    TickType_t elapsed_ticks = now - start;
+    return (uint32_t)(((uint64_t)elapsed_ticks * 1000ULL) /
+                      (uint64_t)configTICK_RATE_HZ);
+}
+
+static void publish_stop(void)
+{
+    g_ctrl_speed_left = 0.0f;
+    g_ctrl_speed_right = 0.0f;
+    motor_send_stop();
+}
 
 /* ── Car Speed Control Task (prio 3): 100Hz ── */
 void vCarCtrlTask(void *pvParameters)
@@ -60,51 +78,91 @@ void vCarCtrlTask(void *pvParameters)
         vTaskDelete(NULL);
     }
 
-    /* Board PID */
-    motor_send_pid(0.8f, 0.06f, 0.5f);
-
-    /* Kill any PWM override — use speed loop only */
-    motor_send_pwm(0, 0, 0, 0);
-
     TickType_t xLastWakeTime = xTaskGetTickCount();
+    TickType_t run_start_tick = 0U;
 
-    float err_prev  = 0.0f;
-    float err_integ = 0.0f;
-    float err_integ_L = 0.0f;
-    float err_integ_R = 0.0f;
+    LineFollowController controller;
+    line_follow_reset(&controller);
+
+    LineFinishDetector finish_detector;
+    line_finish_reset(&finish_detector);
+
+    bool button_released = false;
+    uint8_t button_press_cycles = 0U;
+
+    publish_stop();
 
     for (;;) {
-        /* Left/right lit-LED difference from the shadow register */
-        float err = (float) line8_get_left_white_val()
-                  - (float) line8_get_right_white_val();
+        TickType_t now = xTaskGetTickCount();
+        bool pressed = start_button_is_pressed();
 
-        /* PID on the imbalance */
-        err_integ_L += LF_KI / 100.0f * line8_get_left_white_val();  
-        err_integ_R += LF_KI / 100.0f * line8_get_right_white_val();
+        if (g_ctrl_state == CAR_CTRL_WARMUP) {
+            if (now >= pdMS_TO_TICKS(LINE_SENSOR_WARMUP_MS)) {
+                g_ctrl_state = CAR_CTRL_WAIT_START;
+            }
+        } else if (g_ctrl_state == CAR_CTRL_WAIT_START) {
+            if (!pressed) {
+                button_released = true;
+                button_press_cycles = 0U;
+            } else if (button_released &&
+                       button_press_cycles < BUTTON_DEBOUNCE_CYCLES) {
+                button_press_cycles++;
+            }
 
-        float speed_left  = LF_BASE_SPEED - err_integ_L;
-        float speed_right = LF_BASE_SPEED - err_integ_R;
+            if (button_press_cycles >= BUTTON_DEBOUNCE_CYCLES &&
+                line8_get_mask() != 0U) {
+                line_follow_reset(&controller);
+                line_finish_reset(&finish_detector);
+                run_start_tick = now;
+                g_ctrl_elapsed_ms = 0U;
+                g_ctrl_state = CAR_CTRL_RUNNING;
+                button_released = false;
+                button_press_cycles = 0U;
+            }
+        } else if (g_ctrl_state == CAR_CTRL_RUNNING) {
+            uint8_t line_mask = line8_get_mask();
+            LineFollowOutput output =
+                line_follow_step(&controller,
+                                 line_mask,
+                                 line8_get_error(),
+                                 LF_CRUISE_SPEED_MM_S);
 
-        /* Clamp: no reverse, cap top speed */
-        if (speed_left  < 0.0f)         speed_left  = 0.0f;
-        if (speed_left  > LF_MAX_SPEED) speed_left  = LF_MAX_SPEED;
-        if (speed_right < 0.0f)         speed_right = 0.0f;
-        if (speed_right > LF_MAX_SPEED) speed_right = LF_MAX_SPEED;
-        if (line8_get_left_white_val() <= 4) {
-            speed_left = LF_BASE_SPEED;  /* left side lost line → stop left wheel */
+            g_ctrl_elapsed_ms = elapsed_ms(run_start_tick, now);
+            g_ctrl_err_left = controller.control_error * 1000.0f;
+            g_ctrl_err_right = -g_ctrl_err_left;
+
+            if (line_finish_update(&finish_detector,
+                                   output.kind,
+                                   g_ctrl_elapsed_ms)) {
+                g_ctrl_state = CAR_CTRL_FINISHED;
+                publish_stop();
+            } else if (output.should_stop) {
+                g_ctrl_state = CAR_CTRL_LINE_LOST;
+                publish_stop();
+            } else {
+                g_ctrl_speed_left = output.left_mm_s;
+                g_ctrl_speed_right = output.right_mm_s;
+                motor_send_speed_mm_s(output.left_mm_s, output.right_mm_s);
+            }
+        } else {
+            /*
+             * Keep the terminal state and elapsed time visible. A deliberate
+             * debounced press returns to WAIT_START; that state then requires
+             * a release and a second press before another run can begin.
+             */
+            if (pressed && button_press_cycles < BUTTON_DEBOUNCE_CYCLES) {
+                button_press_cycles++;
+            } else if (!pressed) {
+                button_press_cycles = 0U;
+            }
+
+            if (button_press_cycles >= BUTTON_DEBOUNCE_CYCLES) {
+                button_released = false;
+                button_press_cycles = 0U;
+                g_ctrl_state = CAR_CTRL_WAIT_START;
+            }
         }
-        if (line8_get_right_white_val() <= 4) {
-            speed_right = LF_BASE_SPEED; /* right side lost line → stop right wheel */
-        }
 
-        /* Publish state for the logger (err shown per side, ±same imbalance) */
-        g_ctrl_err_left    = err;
-        g_ctrl_err_right   = -err;
-        g_ctrl_speed_left  = speed_left;
-        g_ctrl_speed_right = speed_right;
-
-        motor_send_speed_mm_s(speed_left, speed_right);
-
-        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(10));
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
     }
 }

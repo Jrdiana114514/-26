@@ -18,25 +18,27 @@
  *
  *    Board PID:
  *      $mpid:P,I,D#               — set PID parameters on board
- *      $spd:M1,M2,M3,M4#          — target speed (encoder counts/10ms)
+ *      $spd:M1,M2,M3,M4#          — target wheel speed (mm/s)
  *
  *    Direct PWM:
- *      $pwm:M1,M2,M3,M4#          — raw PWM (-7200 ~ +7200)
+ *      $pwm:M1,M2,M3,M4#          — raw PWM (-3600 ~ +3600)
  *
  *    Config:
  *      $mtype:N#  $deadzone:N#  $mline:N#  $mphase:N#  $wdiameter:F#
  *
  *    Upload (periodic responses):
- *      $upload:1,1,1#  →  $MAll:, $MTEP:, $MSPD: every 10ms
+ *      $upload:0,1,0#  →  $MTEP: every 10ms
  *
  *    Query:
  *      $read_vol#       →  $Battery:X.XXV#
  *
- *  Motor mapping:
- *    M1=LF  M2=LEFT  M3=RF  M4=RIGHT
+ *  Confirmed motor mapping:
+ *    M2=RIGHT, M4=LEFT; positive speed drives both wheels forward.
  */
 
+#include "include/motor_channel_map.h"
 #include "include/motor_driver_uart.h"
+#include "include/motor_protocol.h"
 #include "ti_msp_dl_config.h"
 
 #include <FreeRTOS.h>
@@ -183,11 +185,11 @@ static void motor_uart_drain(void)
 #define RESP_BUF_SIZE 128
 static char g_motor_rx_line[RESP_BUF_SIZE];
 
-static const char *motor_uart_recv_frame(TickType_t timeout_ms)
+static const char *motor_uart_recv_frame(TickType_t timeout_ticks)
 {
     /* 1. Wait for '$' start byte */
     for (;;) {
-        int c = motor_uart_getc(timeout_ms);
+        int c = motor_uart_getc(timeout_ticks);
         if (c < 0) { g_motor_rx_line[0] = '\0'; return g_motor_rx_line; }
         if (c == '$') break;
     }
@@ -195,7 +197,7 @@ static const char *motor_uart_recv_frame(TickType_t timeout_ms)
     /* 2. Read until '#' */
     size_t idx = 0;
     while (idx < sizeof(g_motor_rx_line) - 1) {
-        int c = motor_uart_getc(timeout_ms);
+        int c = motor_uart_getc(timeout_ticks);
         if (c < 0) break;        /* timeout */
         if (c == '#') break;     /* frame end */
         g_motor_rx_line[idx++] = (char)c;
@@ -209,21 +211,42 @@ static const char *motor_uart_recv_frame(TickType_t timeout_ms)
  * ==================================================================== */
 
 /*
- *  Send a command and read back a '#'-delimited response frame.
- *  Returns pointer to response payload (without '$' / '#' delimiters),
- *  or NULL/empty string on timeout.
+ * Query battery voltage while ignoring asynchronous encoder/speed frames.
  *
- *  NOTE: Most config commands ($mtype:, $spd:, etc.) do NOT produce a
- *  response.  Only call this for query commands that return data.
+ * The motor board is not reset by the MSPM0 nRST button, so it can continue
+ * the previous 100 Hz upload stream while this MCU reboots. Reading only the
+ * first frame would then mistake MTEP for the read_vol response.
  */
-static const char *motor_send_cmd(const char *cmd, unsigned long timeout_ms)
+static bool motor_query_battery(float *volts, unsigned long timeout_ms)
 {
-    if (!motor_uart_init()) return NULL;
+    if (!motor_uart_init() || volts == NULL) {
+        return false;
+    }
+
+    TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    if (timeout_ticks == 0U) {
+        timeout_ticks = 1U;
+    }
 
     motor_uart_drain();
-    motor_uart_send(cmd);
-    motor_uart_recv_frame(timeout_ms);
-    return g_motor_rx_line;
+    motor_uart_send("$read_vol#");
+
+    TickType_t start_tick = xTaskGetTickCount();
+    for (;;) {
+        TickType_t elapsed_ticks = xTaskGetTickCount() - start_tick;
+        if (elapsed_ticks >= timeout_ticks) {
+            return false;
+        }
+
+        const char *frame =
+            motor_uart_recv_frame(timeout_ticks - elapsed_ticks);
+        if (frame == NULL || *frame == '\0') {
+            return false;
+        }
+        if (motor_protocol_parse_battery(frame, volts)) {
+            return true;
+        }
+    }
 }
 
 /*
@@ -242,18 +265,18 @@ static void motor_send_cmd_nowait(const char *cmd, unsigned long delay_ms)
 
 bool motor_driver_init(void)
 {
+    motor_set_initialized(false);
     if (!motor_uart_init()) return false;
 
     /* Stop motors */
     motor_send_cmd_nowait("$spd:0,0,0,0#", 50);
     motor_send_cmd_nowait("$pwm:0,0,0,0#", 50);
-    // motor_send_cmd_nowait("$flash_reset#", 50);
+    motor_send_cmd_nowait("$upload:0,0,0#", 50);
+    motor_uart_drain();
 
     /* Health check — this one returns a response */
-    const char *resp = motor_send_cmd("$read_vol#", 200);
-    if (resp && strstr(resp, "Battery")) {
-        float volts = 0.0f;
-        sscanf(resp, "Battery:%fV", &volts);
+    float volts = 0.0f;
+    if (motor_query_battery(&volts, 300)) {
         motor_set_comm_status((uint8_t)(volts * 10.0f));
         return true;
     }
@@ -263,23 +286,36 @@ bool motor_driver_init(void)
 bool cmd_config_tt_encoder(MotorDriverReg *r)
 {
     (void)r;
+    motor_send_cmd_nowait("$upload:0,0,0#", 50);
+    motor_uart_drain();
     motor_send_cmd_nowait("$mtype:3#", 100);
     motor_send_cmd_nowait("$deadzone:1810#", 100);
     motor_send_cmd_nowait("$mline:500#", 100);
     motor_send_cmd_nowait("$mphase:30#", 100);
     motor_send_cmd_nowait("$wdiameter:67#", 100);
 
-    /* Enable all three upload streams at once:
-     *   MAll = total encoder, MTEP = 10ms delta, MSPD = speed */
-    motor_send_cmd_nowait("$upload:1,1,1#", 100);
+    /*
+     * The board reboots after $mpid. Configure it before enabling periodic
+     * upload, wait for the reboot, then make sure both wheels remain stopped.
+     */
+    motor_send_pid(0.8f, 0.06f, 0.5f);
+    motor_send_cmd_nowait("$spd:0,0,0,0#", 50);
+    motor_send_cmd_nowait("$pwm:0,0,0,0#", 50);
 
     /* Verify with read_vol */
-    const char *resp = motor_send_cmd("$read_vol#", 200);
-    if (!resp || !*resp) return false;
+    float volts = 0.0f;
+    if (!motor_query_battery(&volts, 300)) return false;
+
+    /*
+     * MTEP already contains the 10 ms encoder delta needed for odometry and
+     * speed. One 100 Hz stream matches the 100 Hz consumer; enabling all
+     * three streams previously overflowed the 256-byte RX queue.
+     */
+    motor_send_cmd_nowait("$upload:0,1,0#", 50);
 
     motor_set_motor_type(3);     motor_set_pulse_line(500);
     motor_set_reduction_ratio(30); motor_set_wheel_diameter(67.0f);
-    motor_set_deadzone(1900);    motor_set_comm_status(0);
+    motor_set_deadzone(1810);    motor_set_comm_status(0);
     motor_set_initialized(true);
     return true;
 }
@@ -291,13 +327,15 @@ void motor_send_pid(float kp, float ki, float kd)
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "$mpid:%.3f,%.3f,%.3f#",
                      (double)kp, (double)ki, (double)kd);
-    if (n > 0 && (size_t)n < sizeof(buf)) motor_send_cmd_nowait(buf, 0);
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        motor_send_cmd_nowait(buf, 500);
+    }
 }
 
-/* ---- Speed control: target speed in encoder counts/10ms ----
+/* ---- Speed control: target wheel speed in mm/s ----
  *
  *  Sends $spd:M1,M2,M3,M4#.
- *  Mapping: M2=LEFT, M4=RIGHT.  M1/M3 unused (set to 0). */
+ *  Mapping: M2=RIGHT, M4=LEFT.  M1/M3 unused (set to 0). */
 
 void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
 {
@@ -307,37 +345,16 @@ void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
     if (n > 0 && (size_t)n < sizeof(buf)) motor_uart_send(buf);
 }
 
-/*
- *  Speed in mm/s → encoder counts/10ms.
- *
- *  Encoder: 13 lines × 4 edges × 45 reduction = 2340 counts/wheel-rev
- *  Wheel circumference = π × 67.0 ≈ 210.5 mm
- *  counts_per_mm = 2340 / 210.5 ≈ 11.12
- *  mm/s → counts/10ms:  counts_10ms = mm_s × counts_per_mm / 100
- *                                = mm_s × 11.12 / 100
- *                                ≈ mm_s × 0.1112
- */
 void motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
 {
-    // motor_send_cmd_nowait("$spd:0,0,0,0#", 50);   /* stop first */
-    /* Conversion constant: (13*4*45) / (PI * 67.0) / 100 */
-    #define COUNTS_PER_REV       (500.0f * 4.0f * 30.0f)     /* 60000 */
-    #define WHEEL_CIRC_MM        (3.1415926f * 67.0f)       /* ~210.5 */
-    #define MM_S_TO_COUNTS_10MS  (COUNTS_PER_REV / WHEEL_CIRC_MM / 100.0f)  /* ~0.1112 */
-
-    int16_t l = (int16_t)(left_mm_s  * MM_S_TO_COUNTS_10MS);
-    int16_t r = (int16_t)(right_mm_s * MM_S_TO_COUNTS_10MS);
-
-    motor_send_speed(0, r / 3, 0, l / 3);   /* M2=RIGHT wheel, M4=LEFT wheel */
-
-    #undef WHEEL_CIRC_MM
-    #undef MM_S_TO_COUNTS_10MS
-    #undef COUNTS_PER_REV
+    MotorChannelPair channels =
+        motor_channels_from_wheels(left_mm_s, right_mm_s);
+    motor_send_speed(0, channels.m2, 0, channels.m4);
 }
 
 /* ---- Direct PWM: raw PWM bypassing board PID ----
  *
- *  Sends $pwm:M1,M2,M3,M4#.  Range: -7200 ~ +7200. */
+ *  Sends $pwm:M1,M2,M3,M4#.  Range: -3600 ~ +3600. */
 
 void motor_send_pwm(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
 {
@@ -359,10 +376,8 @@ void motor_send_stop(void)
 
 uint16_t motor_read_battery_voltage(void)
 {
-    const char *resp = motor_send_cmd("$read_vol#", 200);
-    if (!resp || !*resp) return 0;
     float volts = 0.0f;
-    if (sscanf(resp, "Battery:%fV", &volts) == 1)
+    if (motor_query_battery(&volts, 300))
         return (uint16_t)(volts * 10.0f);
     return 0;
 }
@@ -372,24 +387,24 @@ uint16_t motor_read_battery_voltage(void)
 void sync_encoder_from_device(MotorDriverReg *r)
 {
     /*
-     * Drain ALL pending frames.  $upload:1,1,1# (sent in cmd_config_tt_encoder)
-     * causes the driver board to send three frames every 10 ms automatically:
-     *   $MAll:...  $MTEP:...  $MSPD:...
+     * Drain pending frames. $upload:0,1,0# sends one $MTEP frame every
+     * 10 ms, matching this task's 100 Hz service rate.
      *
      * IMPORTANT: MAll is int16 (-32768..32767) and wraps around in <1 sec
      * at 60000 counts/rev.  We IGNORE it and instead ACCUMULATE MTEP (10ms
      * delta, also int16 but small per tick) into encoder_total_left/right
      * which are int32 — won't overflow for ~16 hours at 100 Hz.
      *
-     * Each call reads up to 5 frames (safety cap), stopping when no more '$'
+     * Each call reads up to 3 frames (catch-up cap), stopping when no more '$'
      * is immediately available.
      */
     (void)r;
     bool got_data = false;
     uint16_t n_frames = 0;
 
-    for (int i = 0; i < 5; i++) {
-        const char *resp = motor_uart_recv_frame(1); /* 1 tick timeout */
+    for (int i = 0; i < 3; i++) {
+        const char *resp =
+            motor_uart_recv_frame(pdMS_TO_TICKS(2));
         if (!resp || !*resp) break;
 
         int16_t m[4] = {0};
@@ -406,17 +421,21 @@ void sync_encoder_from_device(MotorDriverReg *r)
                 /* Accumulate 10ms delta into int32 total */
                 int32_t prev_l = motor_get_encoder_left();
                 int32_t prev_r = motor_get_encoder_right();
-                motor_set_encoder_left(prev_l + (int32_t)m[3]);   /* M4=LEFT */
-                motor_set_encoder_right(prev_r + (int32_t)m[1]);  /* M2=RIGHT */
-                motor_set_encoder_10ms_left(m[3]);
-                motor_set_encoder_10ms_right(m[1]);
+                MotorWheelPair wheels =
+                    motor_wheels_from_channels(m[1], m[3]);
+                motor_set_encoder_left(prev_l + (int32_t)wheels.left);
+                motor_set_encoder_right(prev_r + (int32_t)wheels.right);
+                motor_set_encoder_10ms_left(wheels.left);
+                motor_set_encoder_10ms_right(wheels.right);
                 got_data = true; n_frames++;
             }
         } else if (strncmp(resp, "MSPD:", 5) == 0) {
             if (sscanf(resp + 5, "%hd,%hd,%hd,%hd",
                        &m[0], &m[1], &m[2], &m[3]) >= 4) {
-                motor_set_speed_left(m[3]);  /* M4=LEFT */
-                motor_set_speed_right(m[1]); /* M2=RIGHT */
+                MotorWheelPair wheels =
+                    motor_wheels_from_channels(m[1], m[3]);
+                motor_set_speed_left(wheels.left);
+                motor_set_speed_right(wheels.right);
                 got_data = true; n_frames++;
             }
         }
