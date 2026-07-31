@@ -4,6 +4,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LINE_FOLLOW_SOURCE = ROOT / "src" / "software" / "line_follow_logic.c"
+UART_SOURCE = ROOT / "src" / "driver" / "board" / "XDS110_cdc.c"
 
 
 class LineFollowProfileSourceTest(unittest.TestCase):
@@ -21,6 +22,12 @@ class LineFollowProfileSourceTest(unittest.TestCase):
         source = LINE_FOLLOW_SOURCE.read_text(encoding="utf-8")
 
         self.assertNotIn("sscanf(", source)
+
+    def test_debug_uart_receive_is_non_blocking(self) -> None:
+        source = UART_SOURCE.read_text(encoding="utf-8")
+
+        self.assertNotIn("DL_UART_receiveDataBlocking", source)
+        self.assertIn("DL_UART_receiveDataCheck", source)
 
 
 if __name__ == "__main__":

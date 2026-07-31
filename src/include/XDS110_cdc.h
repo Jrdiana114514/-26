@@ -23,7 +23,7 @@ void uart_init(void);
 /// Pass 0 for timeout to skip (returns pdFALSE) if DMA is busy.
 BaseType_t uart_send_async(const uint8_t *data, size_t len, TickType_t timeout);
 
-uint8_t uart_recv_byte(void);
-bool uart_rx_ready(void);
+/// Attempts one RX byte without waiting. Returns false when the FIFO is empty.
+bool uart_try_recv_byte(uint8_t *byte);
 
 #endif /* XDS110_CDC_H */

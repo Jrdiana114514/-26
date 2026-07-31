@@ -98,12 +98,7 @@ BaseType_t uart_send_async(const uint8_t *data, size_t len, TickType_t timeout)
  * ---- RX (polling) ----
  */
 
-uint8_t uart_recv_byte(void)
+bool uart_try_recv_byte(uint8_t *byte)
 {
-    return DL_UART_receiveDataBlocking(UART_0_INST);
-}
-
-bool uart_rx_ready(void)
-{
-    return !DL_UART_isRXFIFOEmpty(UART_0_INST);
+    return byte != NULL && DL_UART_receiveDataCheck(UART_0_INST, byte);
 }

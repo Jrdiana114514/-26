@@ -114,8 +114,9 @@ static bool receive_tuning_command(LineTuningRx *rx,
         return false;
     }
 
-    while (uart_rx_ready()) {
-        char byte = (char)uart_recv_byte();
+    uint8_t received = 0U;
+    while (uart_try_recv_byte(&received)) {
+        char byte = (char)received;
         if (byte == '\r') {
             continue;
         }
