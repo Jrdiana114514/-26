@@ -35,7 +35,7 @@ typedef enum {
 
 typedef struct {
     float    control_error;
-    float    previous_error;
+    float    previous_derivative_error;
     uint16_t lost_cycles;
 } LineFollowController;
 

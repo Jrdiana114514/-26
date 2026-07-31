@@ -114,6 +114,23 @@ static void test_each_center_sensor_keeps_its_weight(void)
     assert(x5_only.left_mm_s > x5_only.right_mm_s);
 }
 
+static void test_center_sensor_transition_does_not_create_derivative_kick(void)
+{
+    LineFollowController controller;
+    line_follow_reset(&controller);
+
+    (void)line_follow_step(&controller, 0x18U, 0, 160.0f);
+    LineFollowOutput x4 =
+        line_follow_step(&controller, 0x08U, -500, 160.0f);
+    LineFollowOutput x5 =
+        line_follow_step(&controller, 0x10U, 500, 160.0f);
+
+    assert(x4.left_mm_s < x4.right_mm_s);
+    assert(fabsf(x4.left_mm_s - x4.right_mm_s) < 20.0f);
+    assert(x5.left_mm_s > x5.right_mm_s);
+    assert(fabsf(x5.left_mm_s - x5.right_mm_s) < 20.0f);
+}
+
 static void test_derivative_does_not_add_lag_after_returning_to_center(void)
 {
     LineFollowController controller;
@@ -299,6 +316,7 @@ int main(void)
     test_extreme_error_reaches_turn_command_without_outer_slew_lag();
     test_correction_direction_matches_physical_wheels();
     test_each_center_sensor_keeps_its_weight();
+    test_center_sensor_transition_does_not_create_derivative_kick();
     test_derivative_does_not_add_lag_after_returning_to_center();
     test_short_loss_searches_then_stops();
     test_start_marker_is_crossed_straight();

@@ -5,6 +5,7 @@
 #define LINE_FOLLOW_REFERENCE_SPEED_MM_S       140.0f
 #define LINE_FOLLOW_KP_AT_REFERENCE_MM_S        14.0f
 #define LINE_FOLLOW_KD_AT_REFERENCE_MM_S        30.0f
+#define LINE_FOLLOW_DERIVATIVE_DEADBAND           0.5f
 #define LINE_FOLLOW_MAX_CORRECTION_AT_REFERENCE 45.0f
 #define LINE_FOLLOW_SLOWDOWN_AT_REFERENCE       16.0f
 #define LINE_FOLLOW_MIN_SPEED_AT_REFERENCE     100.0f
@@ -27,6 +28,17 @@ static float clampf(float value, float low, float high)
 static float absf(float value)
 {
     return (value < 0.0f) ? -value : value;
+}
+
+static float apply_center_deadband(float error)
+{
+    if (error > LINE_FOLLOW_DERIVATIVE_DEADBAND) {
+        return error - LINE_FOLLOW_DERIVATIVE_DEADBAND;
+    }
+    if (error < -LINE_FOLLOW_DERIVATIVE_DEADBAND) {
+        return error + LINE_FOLLOW_DERIVATIVE_DEADBAND;
+    }
+    return 0.0f;
 }
 
 static uint8_t count_active_sensors(uint8_t mask)
@@ -94,7 +106,7 @@ void line_follow_reset(LineFollowController *controller)
     }
 
     controller->control_error = 0.0f;
-    controller->previous_error = 0.0f;
+    controller->previous_derivative_error = 0.0f;
     controller->lost_cycles = 0U;
 }
 
@@ -123,7 +135,7 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
             clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MARKER_SPEED);
         controller->lost_cycles = 0U;
         controller->control_error = 0.0f;
-        controller->previous_error = 0.0f;
+        controller->previous_derivative_error = 0.0f;
         output.left_mm_s = marker_speed;
         output.right_mm_s = marker_speed;
         return output;
@@ -162,9 +174,17 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
      * https://pololu.github.io/qtr-sensors-arduino/md_usage.html#pid-control
      * https://github.com/pololu/pololu-3pi-2040-robot/blob/master/micropython_demo/line_follower.py
      */
+    /*
+     * Keep the full weighted error in P so X4 and X5 still steer in opposite
+     * directions. D uses a continuous +/-0.5 center deadband: otherwise an
+     * X4-to-X5 transition looks like a full 1.0 error step and creates a
+     * large wheel-speed kick even though the line is still centered.
+     */
+    float derivative_error =
+        apply_center_deadband(controller->control_error);
     float derivative =
-        controller->control_error - controller->previous_error;
-    controller->previous_error = controller->control_error;
+        derivative_error - controller->previous_derivative_error;
+    controller->previous_derivative_error = derivative_error;
 
     /*
      * Scale the proven 140 mm/s wheel profile with cruise speed. This keeps
