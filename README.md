@@ -204,6 +204,8 @@ zig cc -std=c11 -Wall -Wextra -Werror -Isrc `
   tests/control_trace_test.c src/software/control_trace.c `
   -o control_trace_test.exe
 ./control_trace_test.exe
+
+python tests/motor_uart_tx_source_test.py -v
 ```
 
 ## 实车调试顺序
@@ -212,7 +214,9 @@ zig cc -std=c11 -Wall -Wextra -Werror -Isrc `
 2. 手持黑线依次移到 X4、X5、X3、X6，确认 X4/X5 已有相反的小修正，
    X3/X6 的左右轮速差更大。
 3. 当前先保持 160 mm/s、外环 PD、探头迟滞和电机板 PID 全部不变，采集一次完整
-   100 Hz `T,...` 日志；确认 `ring_drop`、`uart_drop` 是否保持为 0。
+   100 Hz `T,...` 日志；确认 `ring_drop`、`uart_drop` 是否保持为 0。相邻 `cseq`
+   的 `run_ms` 应相差约 10 ms，1 秒内应约有 100 条控制记录；若仍相差约 30 ms，
+   说明电机 UART 发送周期修复尚未烧录或没有生效。
 4. 检查起点横线能正常驶离，并在下一次经过 A 时停车。
 5. 测量传感器阵列到车身指定测试点的纵向距离和实际停车偏差。
 6. 确定均匀巡航稳定上限后，改为直线提速、弯道降速，而不是继续整体提速。
