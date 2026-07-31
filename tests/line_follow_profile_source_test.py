@@ -5,6 +5,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LINE_FOLLOW_SOURCE = ROOT / "src" / "software" / "line_follow_logic.c"
 UART_SOURCE = ROOT / "src" / "driver" / "board" / "XDS110_cdc.c"
+CONTROL_SOURCE = ROOT / "src" / "software" / "task_control.c"
+LOGGER_SOURCE = ROOT / "src" / "software" / "task_indicator.c"
 
 
 class LineFollowProfileSourceTest(unittest.TestCase):
@@ -28,6 +30,19 @@ class LineFollowProfileSourceTest(unittest.TestCase):
 
         self.assertNotIn("DL_UART_receiveDataBlocking", source)
         self.assertIn("DL_UART_receiveDataCheck", source)
+
+    def test_tuning_commands_publish_a_logger_ack(self) -> None:
+        control = CONTROL_SOURCE.read_text(encoding="utf-8")
+        logger = LOGGER_SOURCE.read_text(encoding="utf-8")
+
+        self.assertIn("publish_tuning_ack", control)
+        self.assertIn("app_tuning_ack_pop", logger)
+        self.assertIn("control_trace_format_tuning_ack", logger)
+
+    def test_wireless_tuner_stream_is_decimated_in_control_task(self) -> None:
+        control = CONTROL_SOURCE.read_text(encoding="utf-8")
+
+        self.assertIn("control_trace_should_emit_for_tuner", control)
 
 
 if __name__ == "__main__":

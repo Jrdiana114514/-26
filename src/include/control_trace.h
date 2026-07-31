@@ -17,6 +17,8 @@ extern "C" {
 #endif
 
 #define CONTROL_TRACE_CAPACITY 64U
+/* 100 Hz controller / 5 = 20 Hz wireless tuner stream. */
+#define CONTROL_TRACE_TUNER_DECIMATION 5U
 
 typedef enum {
     CONTROL_TRACE_ACTION_NONE = 0,
@@ -52,6 +54,23 @@ typedef struct {
     uint32_t dropped;
 } ControlTraceBuffer;
 
+typedef enum {
+    CONTROL_TUNING_ACK_NONE = 0,
+    CONTROL_TUNING_ACK_SET_PID,
+    CONTROL_TUNING_ACK_STATUS,
+    CONTROL_TUNING_ACK_STOP
+} ControlTuningAckKind;
+
+typedef struct {
+    uint32_t sequence;
+    ControlTuningAckKind kind;
+    bool accepted;
+    uint8_t state;
+    float pid_p;
+    float pid_i;
+    float pid_d;
+} ControlTuningAck;
+
 void control_trace_reset(ControlTraceBuffer *buffer);
 void control_trace_push(ControlTraceBuffer *buffer,
                         const ControlTraceSample *sample);
@@ -59,6 +78,9 @@ bool control_trace_pop(ControlTraceBuffer *buffer,
                        ControlTraceSample *sample);
 uint16_t control_trace_pending(const ControlTraceBuffer *buffer);
 uint32_t control_trace_dropped(const ControlTraceBuffer *buffer);
+bool control_trace_should_emit_for_tuner(
+    uint32_t control_sequence,
+    ControlTraceAction action);
 size_t control_trace_format_csv(char *buffer,
                                 size_t capacity,
                                 const ControlTraceSample *sample,
@@ -68,6 +90,10 @@ size_t control_trace_format_pid_tuner_csv(
     char *buffer,
     size_t capacity,
     const ControlTraceSample *sample);
+size_t control_trace_format_tuning_ack(
+    char *buffer,
+    size_t capacity,
+    const ControlTuningAck *ack);
 
 #ifdef __cplusplus
 }

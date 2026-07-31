@@ -4,7 +4,7 @@
  *
  *  vBlueTask   — blink blue LED (PB3) @ 750ms
  *  vGreenTask  — blink green LED (PB2) @ 1000ms
- *  vLoggerTask — prints 100 Hz control traces while running, 2 Hz otherwise
+ *  vLoggerTask — prints 20 Hz tuner traces while running, 2 Hz otherwise
  */
 
 #include "include/app_tasks.h"
@@ -93,7 +93,7 @@ void vGreenTask(void *pvParameters)
     }
 }
 
-/* Logger task (prio 1): 100 Hz trace while running, 2 Hz status otherwise.
+/* Logger task (prio 1): 20 Hz tuner trace while running, 2 Hz status otherwise.
  *
  *  Waits for:
  *   1. g_scanDoneSem  from vI2CScanTask  (I2C bus scan done)
@@ -137,6 +137,8 @@ void vLoggerTask(void *pvParameters)
     bool trace_header_pending = false;
     bool run_end_pending = false;
     CarCtrlState run_end_state = CAR_CTRL_WAIT_START;
+    bool tuning_ack_pending = false;
+    ControlTuningAck tuning_ack = {0};
 
 #if LINE_PID_TUNING_ENABLED
     static const char trace_header[] = "# RUN_START\r\n";
@@ -155,7 +157,23 @@ void vLoggerTask(void *pvParameters)
             run_end_state = state;
         }
 
-        if (trace_header_pending) {
+        if (!tuning_ack_pending) {
+            tuning_ack_pending = app_tuning_ack_pop(&tuning_ack);
+        }
+
+        /* Command ACKs outrank telemetry so STOP can be verified promptly. */
+        if (tuning_ack_pending) {
+            char ack_buf[UART_TX_BUF_SIZE];
+            size_t ack_length = control_trace_format_tuning_ack(
+                ack_buf, sizeof(ack_buf), &tuning_ack);
+            if (ack_length != 0U &&
+                uart_send_async((const uint8_t *)ack_buf,
+                                ack_length,
+                                0) == pdTRUE) {
+                tuning_ack_pending = false;
+            }
+            idle_log_divider = 0U;
+        } else if (trace_header_pending) {
             if (uart_send_async((const uint8_t *)trace_header,
                                 sizeof(trace_header) - 1U,
                                 0) == pdTRUE) {

@@ -135,6 +135,48 @@ static void test_pid_tuner_csv_uses_outer_loop_signs_and_gains(void)
                   "123,0.000,-1.500,25.000,1.500,14.000,0.000,30.000\r\n") == 0);
 }
 
+static void test_wireless_trace_is_decimated_but_stop_is_immediate(void)
+{
+    assert(!control_trace_should_emit_for_tuner(
+        1U, CONTROL_TRACE_ACTION_SPEED));
+    assert(!control_trace_should_emit_for_tuner(
+        CONTROL_TRACE_TUNER_DECIMATION - 1U,
+        CONTROL_TRACE_ACTION_SPEED));
+    assert(control_trace_should_emit_for_tuner(
+        CONTROL_TRACE_TUNER_DECIMATION,
+        CONTROL_TRACE_ACTION_SPEED));
+    assert(control_trace_should_emit_for_tuner(
+        1U, CONTROL_TRACE_ACTION_STOP));
+}
+
+static void test_tuning_command_ack_is_machine_readable(void)
+{
+    ControlTuningAck ack = {
+        .sequence = 7U,
+        .kind = CONTROL_TUNING_ACK_STOP,
+        .accepted = true,
+        .state = 5U,
+        .pid_p = 14.0f,
+        .pid_i = 0.0f,
+        .pid_d = 30.0f,
+    };
+    char record[128];
+
+    size_t length = control_trace_format_tuning_ack(
+        record, sizeof(record), &ack);
+
+    assert(length == strlen(record));
+    assert(strcmp(record,
+                  "# ACK:STOP seq:7 state:5 "
+                  "P:14.000 I:0.000 D:30.000\r\n") == 0);
+
+    ack.kind = CONTROL_TUNING_ACK_SET_PID;
+    ack.accepted = false;
+    length = control_trace_format_tuning_ack(record, sizeof(record), &ack);
+    assert(length == strlen(record));
+    assert(strncmp(record, "# NACK:SET ", 11U) == 0);
+}
+
 int main(void)
 {
     test_fifo_preserves_every_sample_in_order();
@@ -143,6 +185,8 @@ int main(void)
     test_csv_record_is_compact_and_unambiguous();
     test_csv_record_rejects_truncated_output();
     test_pid_tuner_csv_uses_outer_loop_signs_and_gains();
+    test_wireless_trace_is_decimated_but_stop_is_immediate();
+    test_tuning_command_ack_is_machine_readable();
     puts("control_trace_test: PASS");
     return 0;
 }

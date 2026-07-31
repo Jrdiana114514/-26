@@ -59,6 +59,14 @@ uint32_t control_trace_dropped(const ControlTraceBuffer *buffer)
     return (buffer == NULL) ? 0U : buffer->dropped;
 }
 
+bool control_trace_should_emit_for_tuner(
+    uint32_t control_sequence,
+    ControlTraceAction action)
+{
+    return action == CONTROL_TRACE_ACTION_STOP ||
+           (control_sequence % CONTROL_TRACE_TUNER_DECIMATION) == 0U;
+}
+
 size_t control_trace_format_csv(char *buffer,
                                 size_t capacity,
                                 const ControlTraceSample *sample,
@@ -127,6 +135,43 @@ size_t control_trace_format_pid_tuner_csv(
                            (double)sample->pid_p,
                            (double)sample->pid_i,
                            (double)sample->pid_d);
+
+    if (written <= 0 || (size_t)written >= capacity) {
+        buffer[0] = '\0';
+        return 0U;
+    }
+    return (size_t)written;
+}
+
+size_t control_trace_format_tuning_ack(
+    char *buffer,
+    size_t capacity,
+    const ControlTuningAck *ack)
+{
+    if (buffer == NULL || capacity == 0U || ack == NULL) {
+        return 0U;
+    }
+
+    const char *command = "UNKNOWN";
+    if (ack->kind == CONTROL_TUNING_ACK_SET_PID) {
+        command = "SET";
+    } else if (ack->kind == CONTROL_TUNING_ACK_STATUS) {
+        command = "STATUS";
+    } else if (ack->kind == CONTROL_TUNING_ACK_STOP) {
+        command = "STOP";
+    }
+
+    int written = snprintf(buffer,
+                           capacity,
+                           "# %s:%s seq:%lu state:%u "
+                           "P:%.3f I:%.3f D:%.3f\r\n",
+                           ack->accepted ? "ACK" : "NACK",
+                           command,
+                           (unsigned long)ack->sequence,
+                           (unsigned int)ack->state,
+                           (double)ack->pid_p,
+                           (double)ack->pid_i,
+                           (double)ack->pid_d);
 
     if (written <= 0 || (size_t)written >= capacity) {
         buffer[0] = '\0';

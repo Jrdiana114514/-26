@@ -40,6 +40,13 @@ volatile uint32_t g_ctrl_elapsed_ms = 0U;
 
 static ControlTraceBuffer g_control_trace;
 
+#define TUNING_ACK_QUEUE_CAPACITY 8U
+static ControlTuningAck g_tuning_ack_queue[TUNING_ACK_QUEUE_CAPACITY];
+static uint8_t g_tuning_ack_head;
+static uint8_t g_tuning_ack_tail;
+static uint8_t g_tuning_ack_count;
+static uint32_t g_tuning_ack_sequence;
+
 static int16_t trace_round_speed(float value)
 {
     if (value >= 32767.0f) {
@@ -87,6 +94,70 @@ uint16_t app_control_trace_pending(void)
     pending = control_trace_pending(&g_control_trace);
     taskEXIT_CRITICAL();
     return pending;
+}
+
+static ControlTuningAckKind tuning_ack_kind(LineTuningCommandKind kind)
+{
+    if (kind == LINE_TUNING_COMMAND_SET_PID) {
+        return CONTROL_TUNING_ACK_SET_PID;
+    }
+    if (kind == LINE_TUNING_COMMAND_STATUS) {
+        return CONTROL_TUNING_ACK_STATUS;
+    }
+    if (kind == LINE_TUNING_COMMAND_STOP) {
+        return CONTROL_TUNING_ACK_STOP;
+    }
+    return CONTROL_TUNING_ACK_NONE;
+}
+
+static void publish_tuning_ack(LineTuningCommandKind kind,
+                               bool accepted,
+                               const LineFollowPid *pid)
+{
+    if (pid == NULL || kind == LINE_TUNING_COMMAND_NONE) {
+        return;
+    }
+
+    ControlTuningAck ack = {
+        .kind = tuning_ack_kind(kind),
+        .accepted = accepted,
+        .state = (uint8_t)g_ctrl_state,
+        .pid_p = pid->p,
+        .pid_i = pid->i,
+        .pid_d = pid->d,
+    };
+
+    taskENTER_CRITICAL();
+    ack.sequence = ++g_tuning_ack_sequence;
+    if (g_tuning_ack_count >= TUNING_ACK_QUEUE_CAPACITY) {
+        g_tuning_ack_tail = (uint8_t)(
+            (g_tuning_ack_tail + 1U) % TUNING_ACK_QUEUE_CAPACITY);
+        g_tuning_ack_count--;
+    }
+    g_tuning_ack_queue[g_tuning_ack_head] = ack;
+    g_tuning_ack_head = (uint8_t)(
+        (g_tuning_ack_head + 1U) % TUNING_ACK_QUEUE_CAPACITY);
+    g_tuning_ack_count++;
+    taskEXIT_CRITICAL();
+}
+
+bool app_tuning_ack_pop(ControlTuningAck *ack)
+{
+    if (ack == NULL) {
+        return false;
+    }
+
+    bool popped = false;
+    taskENTER_CRITICAL();
+    if (g_tuning_ack_count != 0U) {
+        *ack = g_tuning_ack_queue[g_tuning_ack_tail];
+        g_tuning_ack_tail = (uint8_t)(
+            (g_tuning_ack_tail + 1U) % TUNING_ACK_QUEUE_CAPACITY);
+        g_tuning_ack_count--;
+        popped = true;
+    }
+    taskEXIT_CRITICAL();
+    return popped;
 }
 
 /*
@@ -200,15 +271,19 @@ void vCarCtrlTask(void *pvParameters)
 #if LINE_PID_TUNING_ENABLED
         LineTuningCommand tuning_command = {0};
         if (receive_tuning_command(&tuning_rx, &tuning_command)) {
+            bool accepted = true;
             if (tuning_command.kind == LINE_TUNING_COMMAND_STOP) {
                 if (g_ctrl_state == CAR_CTRL_RUNNING) {
                     g_ctrl_state = CAR_CTRL_TUNING_STOPPED;
                     publish_stop();
                 }
-            } else if (tuning_command.kind == LINE_TUNING_COMMAND_SET_PID &&
-                       g_ctrl_state != CAR_CTRL_RUNNING) {
-                active_pid = tuning_command.pid;
+            } else if (tuning_command.kind == LINE_TUNING_COMMAND_SET_PID) {
+                accepted = g_ctrl_state != CAR_CTRL_RUNNING;
+                if (accepted) {
+                    active_pid = tuning_command.pid;
+                }
             }
+            publish_tuning_ack(tuning_command.kind, accepted, &active_pid);
         }
 #endif
 
@@ -312,7 +387,15 @@ void vCarCtrlTask(void *pvParameters)
                 .pid_i = active_pid.i,
                 .pid_d = active_pid.d,
             };
+#if LINE_PID_TUNING_ENABLED
+            if (control_trace_should_emit_for_tuner(
+                    trace_sample.control_sequence,
+                    trace_action)) {
+                push_control_trace(&trace_sample);
+            }
+#else
             push_control_trace(&trace_sample);
+#endif
         } else {
             /*
              * Keep the terminal state and elapsed time visible. A deliberate

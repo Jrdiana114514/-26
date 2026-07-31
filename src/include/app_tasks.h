@@ -66,6 +66,8 @@ bool app_motor_telemetry_read(MotorTelemetrySnapshot *snapshot);
 bool app_control_trace_pop(ControlTraceSample *sample,
                            uint32_t *ring_dropped);
 uint16_t app_control_trace_pending(void);
+/* Command acknowledgements are queued so STATUS/SET/STOP cannot overwrite. */
+bool app_tuning_ack_pop(ControlTuningAck *ack);
 
 /* ── Controller state (read by logger) ── */
 extern float g_ctrl_speed_left;
