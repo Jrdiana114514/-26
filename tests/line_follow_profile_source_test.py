@@ -17,6 +17,11 @@ class LineFollowProfileSourceTest(unittest.TestCase):
 
         self.assertNotIn("speed_scale", source)
 
+    def test_uart_pid_parser_avoids_libc_scanf_stack_cost(self) -> None:
+        source = LINE_FOLLOW_SOURCE.read_text(encoding="utf-8")
+
+        self.assertNotIn("sscanf(", source)
+
 
 if __name__ == "__main__":
     unittest.main()

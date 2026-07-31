@@ -320,6 +320,10 @@ static void test_runtime_pid_limits_and_command_parser(void)
     assert(nearly_equal(command.pid.p, 12.5f));
     assert(nearly_equal(command.pid.i, 0.02f));
     assert(nearly_equal(command.pid.d, 28.0f));
+    assert(line_tuning_parse_command(
+        "SET P:14.000000 I:0.000000 D:30.000000", &command));
+    assert(line_tuning_parse_command(
+        "SET P:1.4e1 I:2e-2 D:3e1", &command));
 
     assert(line_tuning_parse_command("STATUS", &command));
     assert(command.kind == LINE_TUNING_COMMAND_STATUS);
@@ -327,6 +331,8 @@ static void test_runtime_pid_limits_and_command_parser(void)
     assert(command.kind == LINE_TUNING_COMMAND_STOP);
     assert(!line_tuning_parse_command("SET P:40 I:0 D:30", &command));
     assert(!line_tuning_parse_command("SET P:14 I:0 D:30 trailing", &command));
+    assert(!line_tuning_parse_command("SET P: I:0 D:30", &command));
+    assert(!line_tuning_parse_command("SET P:14 I:0 D:nan", &command));
 }
 
 static void test_integral_action_is_anti_windup_bounded(void)

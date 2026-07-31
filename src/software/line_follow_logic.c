@@ -1,7 +1,6 @@
 #include "include/line_follow_logic.h"
 
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 
 #define LINE_FOLLOW_CENTER_DEADBAND     0.50f
@@ -124,6 +123,79 @@ bool line_follow_pid_is_safe(const LineFollowPid *pid)
            pid->d >= 0.0f && pid->d <= LINE_FOLLOW_PID_D_MAX;
 }
 
+/*
+ * Parse the small decimal values used by the tuning protocol without pulling
+ * floating-point scanf into the 100 Hz control task.  Besides using much less
+ * stack on MSPM0, the explicit cursor makes the wire grammar strict.
+ */
+static bool parse_pid_decimal(const char **cursor, float *value)
+{
+    if (cursor == NULL || *cursor == NULL || value == NULL) {
+        return false;
+    }
+
+    const char *p = *cursor;
+    bool negative = false;
+    if (*p == '+' || *p == '-') {
+        negative = (*p == '-');
+        p++;
+    }
+
+    bool has_digit = false;
+    float parsed = 0.0f;
+    while (*p >= '0' && *p <= '9') {
+        has_digit = true;
+        parsed = parsed * 10.0f + (float)(*p - '0');
+        if (parsed > 1000000.0f) {
+            return false;
+        }
+        p++;
+    }
+
+    if (*p == '.') {
+        float place = 0.1f;
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            has_digit = true;
+            parsed += (float)(*p - '0') * place;
+            place *= 0.1f;
+            p++;
+        }
+    }
+
+    if (!has_digit) {
+        return false;
+    }
+
+    if (*p == 'e' || *p == 'E') {
+        bool exponent_negative = false;
+        uint8_t exponent = 0U;
+        p++;
+        if (*p == '+' || *p == '-') {
+            exponent_negative = (*p == '-');
+            p++;
+        }
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            exponent = (uint8_t)(exponent * 10U + (uint8_t)(*p - '0'));
+            if (exponent > 20U) {
+                return false;
+            }
+            p++;
+        }
+        while (exponent > 0U) {
+            parsed = exponent_negative ? parsed * 0.1f : parsed * 10.0f;
+            exponent--;
+        }
+    }
+
+    *value = negative ? -parsed : parsed;
+    *cursor = p;
+    return true;
+}
+
 bool line_tuning_parse_command(const char *text, LineTuningCommand *command)
 {
     if (text == NULL || command == NULL) {
@@ -142,15 +214,24 @@ bool line_tuning_parse_command(const char *text, LineTuningCommand *command)
         return true;
     }
 
+    const char *cursor = text;
     LineFollowPid candidate = {0};
-    char trailing = '\0';
-    int parsed = sscanf(text,
-                        "SET P:%f I:%f D:%f %c",
-                        &candidate.p,
-                        &candidate.i,
-                        &candidate.d,
-                        &trailing);
-    if (parsed != 3 || !line_follow_pid_is_safe(&candidate)) {
+    if (strncmp(cursor, "SET P:", 6U) != 0) {
+        return false;
+    }
+    cursor += 6;
+    if (!parse_pid_decimal(&cursor, &candidate.p) ||
+        strncmp(cursor, " I:", 3U) != 0) {
+        return false;
+    }
+    cursor += 3;
+    if (!parse_pid_decimal(&cursor, &candidate.i) ||
+        strncmp(cursor, " D:", 3U) != 0) {
+        return false;
+    }
+    cursor += 3;
+    if (!parse_pid_decimal(&cursor, &candidate.d) || *cursor != '\0' ||
+        !line_follow_pid_is_safe(&candidate)) {
         return false;
     }
 
