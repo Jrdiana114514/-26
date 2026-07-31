@@ -21,6 +21,9 @@ MSPM0G3507 负责八路红外循线、双轮速度控制、A 点启停线识别�
   已实车完成 45.491 s 整圈的 160 mm/s；新组合在 160 mm/s 下仍于 13.789 s 丢线，
   证明速度不是根因。中心 D 死区试验在 13.881 s 再次以相同模式失效；成功与失败
   日志的目标轮速相同，当前恢复成功版 X1～X7 的 20 ms 输入迟滞以隔离传感器毛刺。
+  恢复迟滞后的两次测试仍在约 14 s 出现 X1/X8 往复并丢线。旧 500 ms 日志还会把
+  不同 10 ms 周期的红外、控制指令和电机反馈拼在同一行，因此当前版本保持所有
+  控制参数不变，改用带采样序号的 100 Hz 诊断追踪，先测清外环指令与轮速响应相位。
 
 ## 已确认硬件
 
@@ -49,6 +52,7 @@ X1～X8 GPIO
   → line8_gpio.c 读取电平
   → line8_filter.c 对 X1～X7 做 20 ms 迟滞，对容易误报的 X8 做 30 ms 确认
   → line8_reg.c 生成 line mask、active_count、加权位置和误差
+  → task_telemetry.c 在完整更新后发布带序号的一致快照
   → line_follow_logic.c 进行图案分类和直接外环 PD
   → task_control.c 管理预热/启动/运行/结束/丢线状态
   → motor_driver_uart.c 发送 $spd:0,右轮,0,左轮#
@@ -142,19 +146,29 @@ MTEP/MSPD 帧，失败时最多重试 3 次，避免复位后控制任务因误�
 | 八路 GPIO 同步 | 10 ms |
 | 巡线控制 | 10 ms |
 | 电机编码器同步 | 10 ms |
-| 调试日志 | 500 ms |
+| 调试日志（运行中） | 10 ms |
+| 调试日志（等待/停车） | 500 ms |
 | IMU 同步 | 100 ms |
 
-日志重点字段：
+等待和停车状态仍输出原来的可读状态行。进入运行状态后先输出 `TRACE v1`，随后每个
+控制周期输出一条 CSV：
 
 ```text
-state / run
-line mask / cnt / pos / err / ctrl
-cmd L/R
-wheel L/R
-d10 L/R
-msync
+T,cseq,run_ms,lseq,mask,err,ctrl,act,cmdL,cmdR,mseq,wheelL,wheelR,d10L,d10R,ring_drop,uart_drop
 ```
+
+- `cseq`：控制周期序号；不连续表示该周期没有出现在串口文件里。
+- `lseq` / `mseq`：完整红外样本和完整电机反馈样本的序号，避免跨周期拼接字段。
+- `mask`：十六进制红外掩码；`err` 是本周期实际送入控制器的位置误差。
+- `ctrl`：控制器内部误差；短时丢线时会保留最后方向，因此可能与 `err=0` 不同。
+- `act`：`S` 表示实际发送速度指令，`X` 表示实际发送停车指令。
+- `cmdL/R` 与 `wheelL/R`：实际目标轮速与最新实测轮速，单位均为 mm/s。
+- `d10L/R`：该电机样本的 10 ms 编码器增量。
+- `ring_drop`：控制追踪缓冲覆盖数；`uart_drop`：UART0 忙或格式失败造成的输出丢样数。
+
+诊断时重点比较 `(cmdL-cmdR)` 和随后若干行 `(wheelL-wheelR)` 的方向及延迟。
+如果目标差速已经反向而实测差速长时间保持旧方向，问题更接近电机板速度环或
+机械响应滞后；如果目标差速本身先于红外误差快速反复翻转，再检查外环 D 项。
 
 ## 构建
 
@@ -185,6 +199,11 @@ zig cc -std=c11 -Wall -Wextra -Werror -Isrc `
   tests/motor_channel_map_test.c src/software/motor_channel_map.c `
   -o motor_channel_map_test.exe
 ./motor_channel_map_test.exe
+
+zig cc -std=c11 -Wall -Wextra -Werror -Isrc `
+  tests/control_trace_test.c src/software/control_trace.c `
+  -o control_trace_test.exe
+./control_trace_test.exe
 ```
 
 ## 实车调试顺序
@@ -192,8 +211,8 @@ zig cc -std=c11 -Wall -Wextra -Werror -Isrc `
 1. 电机映射已确认：M4 左轮、M2 右轮，正速度均向前。
 2. 手持黑线依次移到 X4、X5、X3、X6，确认 X4/X5 已有相反的小修正，
    X3/X6 的左右轮速差更大。
-3. 140 mm/s 基线和旧控制下的 160 mm/s 均已验证稳定；当前恢复探头输入迟滞，
-   用无低通、无轮速斜坡、仅 D 项带中心死区的加权 PD，在 160 mm/s 验证整圈。
+3. 当前先保持 160 mm/s、外环 PD、探头迟滞和电机板 PID 全部不变，采集一次完整
+   100 Hz `T,...` 日志；确认 `ring_drop`、`uart_drop` 是否保持为 0。
 4. 检查起点横线能正常驶离，并在下一次经过 A 时停车。
 5. 测量传感器阵列到车身指定测试点的纵向距离和实际停车偏差。
 6. 确定均匀巡航稳定上限后，改为直线提速、弯道降速，而不是继续整体提速。
