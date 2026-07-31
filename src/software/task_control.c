@@ -37,6 +37,7 @@ float g_ctrl_err_right   = 0.0f;
 
 volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
 volatile uint32_t g_ctrl_elapsed_ms = 0U;
+static volatile TickType_t g_ctrl_heartbeat_tick = 0U;
 
 static ControlTraceBuffer g_control_trace;
 
@@ -236,6 +237,29 @@ static void publish_stop(void)
     motor_send_stop();
 }
 
+/*
+ * Priority 4 safety supervisor. It is independent of UART0 command parsing
+ * and the priority 3 controller, so a stalled controller cannot leave the
+ * motor board holding its last non-zero target indefinitely.
+ */
+void vMotorSafetyTask(void *pvParameters)
+{
+    (void)pvParameters;
+    TickType_t xLastWakeTime = xTaskGetTickCount();
+
+    for (;;) {
+        TickType_t now = xTaskGetTickCount();
+        uint32_t heartbeat_age_ms = elapsed_ms(g_ctrl_heartbeat_tick, now);
+        if (line_control_watchdog_expired(
+                g_ctrl_state == CAR_CTRL_RUNNING,
+                heartbeat_age_ms)) {
+            g_ctrl_state = CAR_CTRL_CONTROL_FAULT;
+            publish_stop();
+        }
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(50U));
+    }
+}
+
 /* ── Car Speed Control Task (prio 3): 100Hz ── */
 void vCarCtrlTask(void *pvParameters)
 {
@@ -266,6 +290,7 @@ void vCarCtrlTask(void *pvParameters)
 
     for (;;) {
         TickType_t now = xTaskGetTickCount();
+        g_ctrl_heartbeat_tick = now;
         bool pressed = start_button_is_pressed();
 
 #if LINE_PID_TUNING_ENABLED
@@ -311,6 +336,7 @@ void vCarCtrlTask(void *pvParameters)
                 control_sequence = 0U;
                 run_start_tick = now;
                 g_ctrl_elapsed_ms = 0U;
+                motor_motion_arm();
                 g_ctrl_state = CAR_CTRL_RUNNING;
                 button_released = false;
                 button_press_cycles = 0U;

@@ -123,6 +123,13 @@ bool line_follow_pid_is_safe(const LineFollowPid *pid)
            pid->d >= 0.0f && pid->d <= LINE_FOLLOW_PID_D_MAX;
 }
 
+bool line_control_watchdog_expired(bool running,
+                                   uint32_t heartbeat_age_ms)
+{
+    return running &&
+           heartbeat_age_ms >= LINE_CONTROL_WATCHDOG_TIMEOUT_MS;
+}
+
 /*
  * Parse the small decimal values used by the tuning protocol without pulling
  * floating-point scanf into the 100 Hz control task.  Besides using much less

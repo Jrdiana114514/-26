@@ -44,6 +44,7 @@
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
+#include <semphr.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -65,6 +66,9 @@
 
 #define RX_QUEUE_SIZE  256
 static QueueHandle_t g_rx_queue = NULL;
+static SemaphoreHandle_t g_tx_mutex = NULL;
+/* Starts inhibited and is latched again by every stop path. */
+static volatile bool g_motion_inhibited = true;
 
 void UART1_IRQHandler(void)
 {
@@ -91,8 +95,14 @@ static bool motor_uart_init(void)
 {
     if (g_uart_ready) return true;
 
-    g_rx_queue = xQueueCreate(RX_QUEUE_SIZE, sizeof(uint8_t));
+    if (g_rx_queue == NULL) {
+        g_rx_queue = xQueueCreate(RX_QUEUE_SIZE, sizeof(uint8_t));
+    }
     if (g_rx_queue == NULL) return false;
+    if (g_tx_mutex == NULL) {
+        g_tx_mutex = xSemaphoreCreateMutex();
+    }
+    if (g_tx_mutex == NULL) return false;
 
     /* Power + reset */
     DL_UART_Main_reset(UART_1_INST);
@@ -144,7 +154,7 @@ static bool motor_uart_init(void)
  *  TX — poll FIFO, matching vendor's Send_Motor_ArrayU8 pattern
  * ==================================================================== */
 
-static void motor_uart_send(const char *s)
+static void motor_uart_send_locked(const char *s)
 {
     if (!s || !*s) return;
     while (*s) {
@@ -153,6 +163,14 @@ static void motor_uart_send(const char *s)
          * nominal 10 ms control loop to about 31 ms. */
         DL_UART_Main_transmitDataBlocking(UART_1_INST, (uint8_t)*s++);
     }
+}
+
+static void motor_uart_send(const char *s)
+{
+    if (!s || !*s || g_tx_mutex == NULL) return;
+    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    motor_uart_send_locked(s);
+    xSemaphoreGive(g_tx_mutex);
 }
 
 /* ====================================================================
@@ -342,7 +360,15 @@ void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "$spd:%d,%d,%d,%d#",
                      (int)m1, (int)m2, (int)m3, (int)m4);
-    if (n > 0 && (size_t)n < sizeof(buf)) motor_uart_send(buf);
+    if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
+
+    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (g_motion_inhibited) {
+        motor_uart_send_locked("$spd:0,0,0,0#");
+    } else {
+        motor_uart_send_locked(buf);
+    }
+    xSemaphoreGive(g_tx_mutex);
 }
 
 void motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
@@ -350,6 +376,14 @@ void motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
     MotorChannelPair channels =
         motor_channels_from_wheels(left_mm_s, right_mm_s);
     motor_send_speed(0, channels.m2, 0, channels.m4);
+}
+
+void motor_motion_arm(void)
+{
+    if (!motor_is_initialized() || g_tx_mutex == NULL) return;
+    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    g_motion_inhibited = false;
+    xSemaphoreGive(g_tx_mutex);
 }
 
 /* ---- Direct PWM: raw PWM bypassing board PID ----
@@ -361,13 +395,23 @@ void motor_send_pwm(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "$pwm:%d,%d,%d,%d#",
                      (int)m1, (int)m2, (int)m3, (int)m4);
-    if (n > 0 && (size_t)n < sizeof(buf)) motor_send_cmd_nowait(buf, 50);
+    if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
+
+    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (g_motion_inhibited) {
+        motor_uart_send_locked("$pwm:0,0,0,0#");
+    } else {
+        motor_uart_send_locked(buf);
+    }
+    xSemaphoreGive(g_tx_mutex);
+    vTaskDelay(pdMS_TO_TICKS(50));
 }
 
 /* ---- Stop: zero-speed + zero-PWM ---- */
 
 void motor_send_stop(void)
 {
+    g_motion_inhibited = true;
     motor_send_cmd_nowait("$spd:0,0,0,0#", 0);
     motor_send_cmd_nowait("$pwm:0,0,0,0#", 50);
 }

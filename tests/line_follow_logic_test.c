@@ -351,6 +351,16 @@ static void test_integral_action_is_anti_windup_bounded(void)
     assert(fabsf(controller.integral_error) <= 20.01f);
 }
 
+static void test_control_watchdog_expires_only_while_running(void)
+{
+    assert(!line_control_watchdog_expired(
+        false, LINE_CONTROL_WATCHDOG_TIMEOUT_MS));
+    assert(!line_control_watchdog_expired(
+        true, LINE_CONTROL_WATCHDOG_TIMEOUT_MS - 1U));
+    assert(line_control_watchdog_expired(
+        true, LINE_CONTROL_WATCHDOG_TIMEOUT_MS));
+}
+
 int main(void)
 {
     test_sensor_pattern_classification();
@@ -371,6 +381,7 @@ int main(void)
     test_runtime_pid_changes_outer_steering_gain();
     test_runtime_pid_limits_and_command_parser();
     test_integral_action_is_anti_windup_bounded();
+    test_control_watchdog_expires_only_while_running();
     puts("line_follow_logic_test: PASS");
     return 0;
 }

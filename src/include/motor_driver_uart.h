@@ -61,6 +61,9 @@ void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 /* Speed in mm/s — maps left to M4 and right to M2, then sends $spd:. */
 void motor_send_speed_mm_s(float left_mm_s, float right_mm_s);
 
+/* Clear the stop latch immediately before a deliberate new run. */
+void motor_motion_arm(void);
+
 /* ---- Direct PWM (raw, bypasses board PID) ----
  *
  *  Sends $pwm:M1,M2,M3,M4#.  M1/M3 should be 0 for our 2-wheel car.

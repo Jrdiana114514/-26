@@ -219,6 +219,8 @@ void vLoggerTask(void *pvParameters)
                 result = "HOST_STOP";
             } else if (run_end_state == CAR_CTRL_TUNING_TIMEOUT) {
                 result = "RUN_TIMEOUT";
+            } else if (run_end_state == CAR_CTRL_CONTROL_FAULT) {
+                result = "CONTROL_FAULT";
             }
 
             char end_buf[40];

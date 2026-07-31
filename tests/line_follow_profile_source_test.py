@@ -7,6 +7,8 @@ LINE_FOLLOW_SOURCE = ROOT / "src" / "software" / "line_follow_logic.c"
 UART_SOURCE = ROOT / "src" / "driver" / "board" / "XDS110_cdc.c"
 CONTROL_SOURCE = ROOT / "src" / "software" / "task_control.c"
 LOGGER_SOURCE = ROOT / "src" / "software" / "task_indicator.c"
+MOTOR_SOURCE = ROOT / "src" / "driver" / "board" / "motor_driver_uart.c"
+MAIN_SOURCE = ROOT / "src" / "main.c"
 
 
 class LineFollowProfileSourceTest(unittest.TestCase):
@@ -43,6 +45,18 @@ class LineFollowProfileSourceTest(unittest.TestCase):
         control = CONTROL_SOURCE.read_text(encoding="utf-8")
 
         self.assertIn("control_trace_should_emit_for_tuner", control)
+
+    def test_independent_motor_watchdog_and_stop_latch_are_present(self) -> None:
+        control = CONTROL_SOURCE.read_text(encoding="utf-8")
+        motor = MOTOR_SOURCE.read_text(encoding="utf-8")
+        main = MAIN_SOURCE.read_text(encoding="utf-8")
+
+        self.assertIn("vMotorSafetyTask", control)
+        self.assertIn("g_ctrl_heartbeat_tick", control)
+        self.assertIn("motor_motion_arm", control)
+        self.assertIn("g_motion_inhibited", motor)
+        self.assertIn("xSemaphoreCreateMutex", motor)
+        self.assertIn("vMotorSafetyTask", main)
 
 
 if __name__ == "__main__":

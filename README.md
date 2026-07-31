@@ -227,7 +227,7 @@ UART0（PA10 TX / PA11 RX，115200 8N1）的每轮数据为：
 # RUN_START
 timestamp_ms,0,-line_error,steering_mm_s,line_error,p,i,d
 ...
-# RUN_END:FINISHED|LINE_LOST|HOST_STOP|RUN_TIMEOUT
+# RUN_END:FINISHED|LINE_LOST|HOST_STOP|RUN_TIMEOUT|CONTROL_FAULT
 ```
 
 上位机可在停车状态发送：
@@ -251,6 +251,8 @@ STOP
 
 固件拒绝越界参数（`P > 25`、`I > 0.5`、`D > 50` 或任一负值），
 也拒绝运行中改参。丢线、主机 `STOP`、完成一圈或连续运行 60 秒都会停车；
+独立的高优先级监护任务还会在控制心跳中断 250 ms 时锁存停车，锁存解除前
+电机驱动层拒绝任何非零速度或 PWM 命令。
 工具只在收到 `RUN_END` 后分析本圈并产生下一组参数。每轮看到工具输出
 `Applied new PID parameters` 后，把车放回 A 点并按正常启动键开始下一圈。
 

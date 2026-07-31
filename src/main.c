@@ -90,6 +90,10 @@ int main(void)
                           NULL,        3,          NULL);
     configASSERT(xReturn == pdPASS);
 
+    xReturn = xTaskCreate(vMotorSafetyTask, "MotorSafe", configMINIMAL_STACK_SIZE * 2,
+                          NULL,        4,          NULL);
+    configASSERT(xReturn == pdPASS);
+
     xReturn = xTaskCreate(vLoggerTask, "Logger",   configMINIMAL_STACK_SIZE * 4,
                           NULL,        1,          NULL);
     configASSERT(xReturn == pdPASS);

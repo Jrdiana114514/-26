@@ -29,6 +29,7 @@ void vMotorInitTask(void *pvParameters);
 void vLSM6DSV16XSyncTask(void *pvParameters);
 void vMotorSyncTask(void *pvParameters);
 void vCarCtrlTask(void *pvParameters);
+void vMotorSafetyTask(void *pvParameters);
 void vStatsTask(void *pvParameters);
 void vLine8SyncTask(void *pvParameters);
 
@@ -39,7 +40,8 @@ typedef enum {
     CAR_CTRL_FINISHED,
     CAR_CTRL_LINE_LOST,
     CAR_CTRL_TUNING_STOPPED,
-    CAR_CTRL_TUNING_TIMEOUT
+    CAR_CTRL_TUNING_TIMEOUT,
+    CAR_CTRL_CONTROL_FAULT
 } CarCtrlState;
 
 typedef struct {

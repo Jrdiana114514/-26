@@ -26,6 +26,8 @@ extern "C" {
 #define LINE_FOLLOW_LOST_STOP_CYCLES  8U
 /* Ignore A markers during the first five seconds of motor operation. */
 #define LINE_FINISH_MIN_RUN_MS  5000U
+/* Independent supervisor stops motion after 250 ms without control progress. */
+#define LINE_CONTROL_WATCHDOG_TIMEOUT_MS 250U
 
 typedef enum {
     LINE_FOLLOW_TRACK = 0,
@@ -94,6 +96,8 @@ LineFollowOutput line_follow_step_with_pid(LineFollowController *controller,
 LineFollowPid line_follow_default_pid(void);
 bool line_follow_pid_is_safe(const LineFollowPid *pid);
 bool line_tuning_parse_command(const char *text, LineTuningCommand *command);
+bool line_control_watchdog_expired(bool running,
+                                   uint32_t heartbeat_age_ms);
 
 #ifdef __cplusplus
 }
