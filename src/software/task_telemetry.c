@@ -30,6 +30,68 @@ extern SemaphoreHandle_t g_scanDoneSem;
 extern SemaphoreHandle_t g_motorSyncSem;
 extern SemaphoreHandle_t g_ctrlSyncSem;
 
+/*
+ * Published copies keep related fields from one completed producer cycle.
+ * UART reception and derived-value calculation stay outside the critical
+ * section; only the small struct assignment is protected.
+ */
+static LineTelemetrySnapshot g_line_telemetry;
+static MotorTelemetrySnapshot g_motor_telemetry;
+
+static void publish_line_telemetry(void)
+{
+    LineTelemetrySnapshot next = {
+        .mask = line8_get_mask(),
+        .active_count = line8_get_active_count(),
+        .position = line8_get_position(),
+        .error = line8_get_error(),
+    };
+
+    taskENTER_CRITICAL();
+    next.sequence = g_line_telemetry.sequence + 1U;
+    g_line_telemetry = next;
+    taskEXIT_CRITICAL();
+}
+
+static void publish_motor_telemetry(void)
+{
+    MotorTelemetrySnapshot next = {
+        .speed_left_mm_s = motor_get_speed_left_mm_s(),
+        .speed_right_mm_s = motor_get_speed_right_mm_s(),
+        .encoder_10ms_left = motor_get_encoder_10ms_left(),
+        .encoder_10ms_right = motor_get_encoder_10ms_right(),
+    };
+
+    taskENTER_CRITICAL();
+    next.sequence = g_motor_telemetry.sequence + 1U;
+    g_motor_telemetry = next;
+    taskEXIT_CRITICAL();
+}
+
+bool app_line_telemetry_read(LineTelemetrySnapshot *snapshot)
+{
+    if (snapshot == NULL) {
+        return false;
+    }
+
+    taskENTER_CRITICAL();
+    *snapshot = g_line_telemetry;
+    taskEXIT_CRITICAL();
+    return snapshot->sequence != 0U;
+}
+
+bool app_motor_telemetry_read(MotorTelemetrySnapshot *snapshot)
+{
+    if (snapshot == NULL) {
+        return false;
+    }
+
+    taskENTER_CRITICAL();
+    *snapshot = g_motor_telemetry;
+    taskEXIT_CRITICAL();
+    return snapshot->sequence != 0U;
+}
+
 /* ── IMU sync task (prio 3): runs FOREVER, syncs sensor → shadow @ 10Hz ── */
 void vLSM6DSV16XSyncTask(void *pvParameters)
 {
@@ -65,6 +127,7 @@ void vLine8SyncTask(void *pvParameters)
     for (;;) {
         /* sync: read the 8 IR GPIO inputs → write shadow register */
         sync_line8_from_device(&g_line8_reg);
+        publish_line_telemetry();
 
         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(10));
     }
@@ -92,6 +155,7 @@ void vMotorSyncTask(void *pvParameters)
 
         /* convert encoder → travel distance (mm) + speed (mm/s) */
         motor_update_derived();
+        publish_motor_telemetry();
 
         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(10));
     }

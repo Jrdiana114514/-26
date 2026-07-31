@@ -14,6 +14,7 @@
 
 #include <FreeRTOS.h>
 #include <task.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 void vBlueTask(void *pvParameters);
@@ -34,6 +35,26 @@ typedef enum {
     CAR_CTRL_FINISHED,
     CAR_CTRL_LINE_LOST
 } CarCtrlState;
+
+typedef struct {
+    uint32_t sequence;
+    uint8_t  mask;
+    uint8_t  active_count;
+    int16_t  position;
+    int16_t  error;
+} LineTelemetrySnapshot;
+
+typedef struct {
+    uint32_t sequence;
+    float    speed_left_mm_s;
+    float    speed_right_mm_s;
+    int16_t  encoder_10ms_left;
+    int16_t  encoder_10ms_right;
+} MotorTelemetrySnapshot;
+
+/* Coherent 100 Hz samples published after each complete shadow update. */
+bool app_line_telemetry_read(LineTelemetrySnapshot *snapshot);
+bool app_motor_telemetry_read(MotorTelemetrySnapshot *snapshot);
 
 /* ── Controller state (read by logger) ── */
 extern float g_ctrl_speed_left;
