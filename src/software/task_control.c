@@ -38,10 +38,11 @@ volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
 volatile uint32_t g_ctrl_elapsed_ms = 0U;
 
 /*
- * 160 mm/s is stable while 180 mm/s is marginal. Test their midpoint after
- * removing the filtered-D experiment that caused growing oscillation.
+ * 160 mm/s completed a stable 45.491 s lap. The 170 mm/s midpoint test
+ * oscillated from X1 to X8 and lost the line after 13.369 s, so return to the
+ * last proven speed before changing one controller variable at a time.
  */
-#define LF_CRUISE_SPEED_MM_S          170.0f
+#define LF_CRUISE_SPEED_MM_S          160.0f
 #define CONTROL_PERIOD_MS             10U
 #define LINE_SENSOR_WARMUP_MS         20000U
 #define BUTTON_DEBOUNCE_CYCLES        3U
