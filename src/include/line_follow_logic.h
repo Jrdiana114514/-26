@@ -36,8 +36,27 @@ typedef enum {
 typedef struct {
     float    control_error;
     float    previous_error;
+    float    integral_error;
     uint16_t lost_cycles;
 } LineFollowController;
+
+typedef struct {
+    float p;
+    float i;
+    float d;
+} LineFollowPid;
+
+typedef enum {
+    LINE_TUNING_COMMAND_NONE = 0,
+    LINE_TUNING_COMMAND_SET_PID,
+    LINE_TUNING_COMMAND_STATUS,
+    LINE_TUNING_COMMAND_STOP
+} LineTuningCommandKind;
+
+typedef struct {
+    LineTuningCommandKind kind;
+    LineFollowPid pid;
+} LineTuningCommand;
 
 typedef struct {
     float          left_mm_s;
@@ -67,6 +86,14 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
                                   uint8_t line_mask,
                                   int16_t position_error,
                                   float cruise_speed_mm_s);
+LineFollowOutput line_follow_step_with_pid(LineFollowController *controller,
+                                           uint8_t line_mask,
+                                           int16_t position_error,
+                                           float cruise_speed_mm_s,
+                                           const LineFollowPid *pid);
+LineFollowPid line_follow_default_pid(void);
+bool line_follow_pid_is_safe(const LineFollowPid *pid);
+bool line_tuning_parse_command(const char *text, LineTuningCommand *command);
 
 #ifdef __cplusplus
 }

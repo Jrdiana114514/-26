@@ -39,6 +39,9 @@ typedef struct {
     int16_t  wheel_right_mm_s;
     int16_t  encoder_10ms_left;
     int16_t  encoder_10ms_right;
+    float    pid_p;
+    float    pid_i;
+    float    pid_d;
 } ControlTraceSample;
 
 typedef struct {
@@ -61,6 +64,10 @@ size_t control_trace_format_csv(char *buffer,
                                 const ControlTraceSample *sample,
                                 uint32_t ring_dropped,
                                 uint32_t uart_dropped);
+size_t control_trace_format_pid_tuner_csv(
+    char *buffer,
+    size_t capacity,
+    const ControlTraceSample *sample);
 
 #ifdef __cplusplus
 }

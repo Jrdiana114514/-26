@@ -131,15 +131,28 @@ void vLoggerTask(void *pvParameters)
     CarCtrlState previous_state = g_ctrl_state;
     uint16_t idle_log_divider = LOGGER_IDLE_LOG_DIVIDER;
     uint32_t uart_dropped_samples = 0U;
+#if LINE_PID_TUNING_ENABLED
+    (void)uart_dropped_samples;
+#endif
     bool trace_header_pending = false;
+    bool run_end_pending = false;
+    CarCtrlState run_end_state = CAR_CTRL_WAIT_START;
 
+#if LINE_PID_TUNING_ENABLED
+    static const char trace_header[] = "# RUN_START\r\n";
+#else
     static const char trace_header[] =
         "TRACE v1 fields in README\r\n";
+#endif
 
     for (;;) {
         CarCtrlState state = g_ctrl_state;
         if (state == CAR_CTRL_RUNNING && previous_state != CAR_CTRL_RUNNING) {
             trace_header_pending = true;
+        }
+        if (state != CAR_CTRL_RUNNING && previous_state == CAR_CTRL_RUNNING) {
+            run_end_pending = true;
+            run_end_state = state;
         }
 
         if (trace_header_pending) {
@@ -155,12 +168,20 @@ void vLoggerTask(void *pvParameters)
 
             if (app_control_trace_pop(&sample, &ring_dropped)) {
                 char trace_buf[UART_TX_BUF_SIZE];
-                size_t length = control_trace_format_csv(
+                size_t length =
+#if LINE_PID_TUNING_ENABLED
+                    control_trace_format_pid_tuner_csv(
+                        trace_buf,
+                        sizeof(trace_buf),
+                        &sample);
+#else
+                    control_trace_format_csv(
                     trace_buf,
                     sizeof(trace_buf),
                     &sample,
                     ring_dropped,
                     uart_dropped_samples);
+#endif
 
                 if (length == 0U ||
                     uart_send_async((const uint8_t *)trace_buf,
@@ -168,6 +189,31 @@ void vLoggerTask(void *pvParameters)
                                     0) != pdTRUE) {
                     uart_dropped_samples++;
                 }
+            }
+            idle_log_divider = 0U;
+        } else if (run_end_pending) {
+            const char *result = "UNKNOWN";
+            if (run_end_state == CAR_CTRL_FINISHED) {
+                result = "FINISHED";
+            } else if (run_end_state == CAR_CTRL_LINE_LOST) {
+                result = "LINE_LOST";
+            } else if (run_end_state == CAR_CTRL_TUNING_STOPPED) {
+                result = "HOST_STOP";
+            } else if (run_end_state == CAR_CTRL_TUNING_TIMEOUT) {
+                result = "RUN_TIMEOUT";
+            }
+
+            char end_buf[40];
+            int end_length = snprintf(end_buf,
+                                      sizeof(end_buf),
+                                      "# RUN_END:%s\r\n",
+                                      result);
+            if (end_length > 0 &&
+                (size_t)end_length < sizeof(end_buf) &&
+                uart_send_async((const uint8_t *)end_buf,
+                                (size_t)end_length,
+                                0) == pdTRUE) {
+                run_end_pending = false;
             }
             idle_log_divider = 0U;
         } else if (state != CAR_CTRL_RUNNING) {

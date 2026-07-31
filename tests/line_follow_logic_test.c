@@ -284,6 +284,67 @@ static void test_steering_gain_does_not_scale_with_cruise_speed(void)
     assert(nearly_equal(split_180, split_140));
 }
 
+static void test_runtime_pid_changes_outer_steering_gain(void)
+{
+    LineFollowController controller;
+    line_follow_reset(&controller);
+
+    LineFollowPid gentle = {.p = 8.0f, .i = 0.0f, .d = 0.0f};
+    LineFollowPid strong = {.p = 16.0f, .i = 0.0f, .d = 0.0f};
+
+    LineFollowOutput gentle_out = line_follow_step_with_pid(
+        &controller, 0x20U, 1500, 160.0f, &gentle);
+    line_follow_reset(&controller);
+    LineFollowOutput strong_out = line_follow_step_with_pid(
+        &controller, 0x20U, 1500, 160.0f, &strong);
+
+    assert((strong_out.left_mm_s - strong_out.right_mm_s) >
+           (gentle_out.left_mm_s - gentle_out.right_mm_s));
+}
+
+static void test_runtime_pid_limits_and_command_parser(void)
+{
+    LineFollowPid defaults = line_follow_default_pid();
+    assert(nearly_equal(defaults.p, 14.0f));
+    assert(nearly_equal(defaults.i, 0.0f));
+    assert(nearly_equal(defaults.d, 30.0f));
+
+    assert(line_follow_pid_is_safe(&(LineFollowPid){25.0f, 0.5f, 50.0f}));
+    assert(!line_follow_pid_is_safe(&(LineFollowPid){25.1f, 0.0f, 30.0f}));
+    assert(!line_follow_pid_is_safe(&(LineFollowPid){14.0f, -0.1f, 30.0f}));
+
+    LineTuningCommand command = {0};
+    assert(line_tuning_parse_command(
+        "SET P:12.5 I:0.02 D:28", &command));
+    assert(command.kind == LINE_TUNING_COMMAND_SET_PID);
+    assert(nearly_equal(command.pid.p, 12.5f));
+    assert(nearly_equal(command.pid.i, 0.02f));
+    assert(nearly_equal(command.pid.d, 28.0f));
+
+    assert(line_tuning_parse_command("STATUS", &command));
+    assert(command.kind == LINE_TUNING_COMMAND_STATUS);
+    assert(line_tuning_parse_command("STOP", &command));
+    assert(command.kind == LINE_TUNING_COMMAND_STOP);
+    assert(!line_tuning_parse_command("SET P:40 I:0 D:30", &command));
+    assert(!line_tuning_parse_command("SET P:14 I:0 D:30 trailing", &command));
+}
+
+static void test_integral_action_is_anti_windup_bounded(void)
+{
+    LineFollowController controller;
+    line_follow_reset(&controller);
+    LineFollowPid integral_only = {.p = 0.0f, .i = 0.5f, .d = 0.0f};
+    LineFollowOutput out = {0};
+
+    for (unsigned int i = 0U; i < 1000U; ++i) {
+        out = line_follow_step_with_pid(
+            &controller, 0x20U, 1500, 160.0f, &integral_only);
+    }
+
+    assert(fabsf(out.left_mm_s - out.right_mm_s) <= 90.01f);
+    assert(fabsf(controller.integral_error) <= 20.01f);
+}
+
 int main(void)
 {
     test_sensor_pattern_classification();
@@ -301,6 +362,9 @@ int main(void)
     test_logged_zigzag_sequence_has_bounded_steering();
     test_outer_weighted_positions_increase_steering_toward_each_edge();
     test_steering_gain_does_not_scale_with_cruise_speed();
+    test_runtime_pid_changes_outer_steering_gain();
+    test_runtime_pid_limits_and_command_parser();
+    test_integral_action_is_anti_windup_bounded();
     puts("line_follow_logic_test: PASS");
     return 0;
 }

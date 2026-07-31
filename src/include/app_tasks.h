@@ -18,6 +18,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Build the UART0 stream for the lap-delimited Auto PID hardware profile. */
+#define LINE_PID_TUNING_ENABLED 1
+
 void vBlueTask(void *pvParameters);
 void vGreenTask(void *pvParameters);
 void vLoggerTask(void *pvParameters);
@@ -34,7 +37,9 @@ typedef enum {
     CAR_CTRL_WAIT_START,
     CAR_CTRL_RUNNING,
     CAR_CTRL_FINISHED,
-    CAR_CTRL_LINE_LOST
+    CAR_CTRL_LINE_LOST,
+    CAR_CTRL_TUNING_STOPPED,
+    CAR_CTRL_TUNING_TIMEOUT
 } CarCtrlState;
 
 typedef struct {

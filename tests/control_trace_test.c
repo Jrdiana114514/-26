@@ -114,6 +114,27 @@ static void test_csv_record_rejects_truncated_output(void)
                                     UINT32_MAX) == 0U);
 }
 
+static void test_pid_tuner_csv_uses_outer_loop_signs_and_gains(void)
+{
+    ControlTraceSample sample = {
+        .run_elapsed_ms = 123U,
+        .control_error_milli = 1500,
+        .command_left_mm_s = 175,
+        .command_right_mm_s = 125,
+        .pid_p = 14.0f,
+        .pid_i = 0.0f,
+        .pid_d = 30.0f,
+    };
+    char record[128];
+
+    size_t length = control_trace_format_pid_tuner_csv(
+        record, sizeof(record), &sample);
+
+    assert(length == strlen(record));
+    assert(strcmp(record,
+                  "123,0.000,-1.500,25.000,1.500,14.000,0.000,30.000\r\n") == 0);
+}
+
 int main(void)
 {
     test_fifo_preserves_every_sample_in_order();
@@ -121,6 +142,7 @@ int main(void)
     test_reset_clears_samples_and_drop_counter();
     test_csv_record_is_compact_and_unambiguous();
     test_csv_record_rejects_truncated_output();
+    test_pid_tuner_csv_uses_outer_loop_signs_and_gains();
     puts("control_trace_test: PASS");
     return 0;
 }

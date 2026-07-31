@@ -6,9 +6,9 @@
  *    sensor warm-up (20 s) -> wait for a debounced PA18 press -> follow line
  *    -> enable finish detection after 5 s -> stop on the next A marker.
  *
- *  The outer controller is a direct PD controller. Integral action is not
- *  used: the driver board already closes wheel speed internally, while outer
- *  integral wind-up made the discrete 8-channel line signal oscillate.
+ *  The proven outer-loop baseline is direct PD (P=14, I=0, D=30). Auto PID
+ *  may apply a bounded I term between runs; its accumulator is clamped so the
+ *  discrete 8-channel error cannot wind up into an unsafe steering command.
  */
 
 #include "ti_msp_dl_config.h"
@@ -18,6 +18,7 @@
 #include "include/motor_driver_uart.h"
 #include "include/motor_driver_reg.h"
 #include "include/line8_reg.h"
+#include "include/XDS110_cdc.h"
 
 #include <FreeRTOS.h>
 #include <task.h>
@@ -97,6 +98,51 @@ uint16_t app_control_trace_pending(void)
 #define CONTROL_PERIOD_MS             10U
 #define LINE_SENSOR_WARMUP_MS         20000U
 #define BUTTON_DEBOUNCE_CYCLES        3U
+#define LINE_TUNING_MAX_RUN_MS     60000U
+#define LINE_TUNING_RX_CAPACITY       96U
+
+typedef struct {
+    char data[LINE_TUNING_RX_CAPACITY];
+    uint8_t length;
+    bool overflow;
+} LineTuningRx;
+
+static bool receive_tuning_command(LineTuningRx *rx,
+                                   LineTuningCommand *command)
+{
+    if (rx == NULL || command == NULL) {
+        return false;
+    }
+
+    while (uart_rx_ready()) {
+        char byte = (char)uart_recv_byte();
+        if (byte == '\r') {
+            continue;
+        }
+        if (byte != '\n') {
+            if (!rx->overflow) {
+                if (rx->length < sizeof(rx->data) - 1U) {
+                    rx->data[rx->length++] = byte;
+                } else {
+                    rx->overflow = true;
+                }
+            }
+            continue;
+        }
+
+        if (rx->overflow) {
+            rx->length = 0U;
+            rx->overflow = false;
+            return false;
+        }
+
+        rx->data[rx->length] = '\0';
+        rx->length = 0U;
+        return line_tuning_parse_command(rx->data, command);
+    }
+
+    return false;
+}
 
 static bool start_button_is_pressed(void)
 {
@@ -135,6 +181,8 @@ void vCarCtrlTask(void *pvParameters)
 
     LineFollowController controller;
     line_follow_reset(&controller);
+    LineFollowPid active_pid = line_follow_default_pid();
+    LineTuningRx tuning_rx = {0};
 
     LineFinishDetector finish_detector;
     line_finish_reset(&finish_detector);
@@ -147,6 +195,21 @@ void vCarCtrlTask(void *pvParameters)
     for (;;) {
         TickType_t now = xTaskGetTickCount();
         bool pressed = start_button_is_pressed();
+
+#if LINE_PID_TUNING_ENABLED
+        LineTuningCommand tuning_command = {0};
+        if (receive_tuning_command(&tuning_rx, &tuning_command)) {
+            if (tuning_command.kind == LINE_TUNING_COMMAND_STOP) {
+                if (g_ctrl_state == CAR_CTRL_RUNNING) {
+                    g_ctrl_state = CAR_CTRL_TUNING_STOPPED;
+                    publish_stop();
+                }
+            } else if (tuning_command.kind == LINE_TUNING_COMMAND_SET_PID &&
+                       g_ctrl_state != CAR_CTRL_RUNNING) {
+                active_pid = tuning_command.pid;
+            }
+        }
+#endif
 
         if (g_ctrl_state == CAR_CTRL_WARMUP) {
             if (now >= pdMS_TO_TICKS(LINE_SENSOR_WARMUP_MS)) {
@@ -181,10 +244,11 @@ void vCarCtrlTask(void *pvParameters)
             (void)app_line_telemetry_read(&line_sample);
 
             LineFollowOutput output =
-                line_follow_step(&controller,
-                                 line_sample.mask,
-                                 line_sample.error,
-                                 LF_CRUISE_SPEED_MM_S);
+                line_follow_step_with_pid(&controller,
+                                          line_sample.mask,
+                                          line_sample.error,
+                                          LF_CRUISE_SPEED_MM_S,
+                                          &active_pid);
 
             g_ctrl_elapsed_ms = elapsed_ms(run_start_tick, now);
             g_ctrl_err_left = controller.control_error * 1000.0f;
@@ -208,6 +272,14 @@ void vCarCtrlTask(void *pvParameters)
                 trace_action = CONTROL_TRACE_ACTION_STOP;
                 command_left = 0.0f;
                 command_right = 0.0f;
+#if LINE_PID_TUNING_ENABLED
+            } else if (g_ctrl_elapsed_ms >= LINE_TUNING_MAX_RUN_MS) {
+                g_ctrl_state = CAR_CTRL_TUNING_TIMEOUT;
+                publish_stop();
+                trace_action = CONTROL_TRACE_ACTION_STOP;
+                command_left = 0.0f;
+                command_right = 0.0f;
+#endif
             } else {
                 g_ctrl_speed_left = output.left_mm_s;
                 g_ctrl_speed_right = output.right_mm_s;
@@ -235,6 +307,9 @@ void vCarCtrlTask(void *pvParameters)
                     trace_round_speed(motor_sample.speed_right_mm_s),
                 .encoder_10ms_left = motor_sample.encoder_10ms_left,
                 .encoder_10ms_right = motor_sample.encoder_10ms_right,
+                .pid_p = active_pid.p,
+                .pid_i = active_pid.i,
+                .pid_d = active_pid.d,
             };
             push_control_trace(&trace_sample);
         } else {

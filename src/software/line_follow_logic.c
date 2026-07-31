@@ -1,6 +1,8 @@
 #include "include/line_follow_logic.h"
 
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #define LINE_FOLLOW_CENTER_DEADBAND     0.50f
 #define LINE_FOLLOW_KP_MM_S            14.0f
@@ -12,6 +14,16 @@
 #define LINE_FOLLOW_SEARCH_SPEED        60.0f
 #define LINE_FOLLOW_SEARCH_CORRECTION   20.0f
 #define LINE_FOLLOW_MAX_WHEEL_SPEED    500.0f
+#define LINE_FOLLOW_INTEGRAL_LIMIT      20.0f
+#define LINE_FOLLOW_PID_P_MAX           25.0f
+#define LINE_FOLLOW_PID_I_MAX            0.5f
+#define LINE_FOLLOW_PID_D_MAX           50.0f
+
+static const LineFollowPid k_default_pid = {
+    .p = LINE_FOLLOW_KP_MM_S,
+    .i = 0.0f,
+    .d = LINE_FOLLOW_KD_MM_S,
+};
 
 static float clampf(float value, float low, float high)
 {
@@ -95,13 +107,63 @@ void line_follow_reset(LineFollowController *controller)
 
     controller->control_error = 0.0f;
     controller->previous_error = 0.0f;
+    controller->integral_error = 0.0f;
     controller->lost_cycles = 0U;
 }
 
-LineFollowOutput line_follow_step(LineFollowController *controller,
-                                  uint8_t line_mask,
-                                  int16_t position_error,
-                                  float cruise_speed_mm_s)
+LineFollowPid line_follow_default_pid(void)
+{
+    return k_default_pid;
+}
+
+bool line_follow_pid_is_safe(const LineFollowPid *pid)
+{
+    return pid != NULL &&
+           pid->p >= 0.0f && pid->p <= LINE_FOLLOW_PID_P_MAX &&
+           pid->i >= 0.0f && pid->i <= LINE_FOLLOW_PID_I_MAX &&
+           pid->d >= 0.0f && pid->d <= LINE_FOLLOW_PID_D_MAX;
+}
+
+bool line_tuning_parse_command(const char *text, LineTuningCommand *command)
+{
+    if (text == NULL || command == NULL) {
+        return false;
+    }
+
+    command->kind = LINE_TUNING_COMMAND_NONE;
+    command->pid = k_default_pid;
+
+    if (strcmp(text, "STATUS") == 0) {
+        command->kind = LINE_TUNING_COMMAND_STATUS;
+        return true;
+    }
+    if (strcmp(text, "STOP") == 0) {
+        command->kind = LINE_TUNING_COMMAND_STOP;
+        return true;
+    }
+
+    LineFollowPid candidate = {0};
+    char trailing = '\0';
+    int parsed = sscanf(text,
+                        "SET P:%f I:%f D:%f %c",
+                        &candidate.p,
+                        &candidate.i,
+                        &candidate.d,
+                        &trailing);
+    if (parsed != 3 || !line_follow_pid_is_safe(&candidate)) {
+        return false;
+    }
+
+    command->kind = LINE_TUNING_COMMAND_SET_PID;
+    command->pid = candidate;
+    return true;
+}
+
+LineFollowOutput line_follow_step_with_pid(LineFollowController *controller,
+                                           uint8_t line_mask,
+                                           int16_t position_error,
+                                           float cruise_speed_mm_s,
+                                           const LineFollowPid *pid)
 {
     LineFollowOutput output = {
         .left_mm_s = 0.0f,
@@ -115,6 +177,10 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         return output;
     }
 
+    if (!line_follow_pid_is_safe(pid)) {
+        pid = &k_default_pid;
+    }
+
     cruise_speed_mm_s =
         clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
 
@@ -124,6 +190,7 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         controller->lost_cycles = 0U;
         controller->control_error = 0.0f;
         controller->previous_error = 0.0f;
+        controller->integral_error = 0.0f;
         output.left_mm_s = marker_speed;
         output.right_mm_s = marker_speed;
         return output;
@@ -155,8 +222,9 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         (absf(raw_error) <= LINE_FOLLOW_CENTER_DEADBAND) ? 0.0f : raw_error;
 
     /*
-     * Direct PD follows the structure used by Pololu's documented QTR line
-     * follower and 3pi+ example. The whole +/-0.5 center band is straight:
+     * The default direct-PD profile follows the structure used by Pololu's
+     * documented QTR line follower and 3pi+ example. Runtime tuning may add a
+     * bounded I term. The whole +/-0.5 center band is straight:
      * this is the profile that completed the track at 140, 160 and 180 mm/s.
      * When an outer sensor returns to that band, the one-step D term applies
      * an opposing command instead of continuing the old turn through center.
@@ -167,6 +235,10 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
     float derivative =
         controller->control_error - controller->previous_error;
     controller->previous_error = controller->control_error;
+    controller->integral_error = clampf(
+        controller->integral_error + controller->control_error,
+        -LINE_FOLLOW_INTEGRAL_LIMIT,
+        LINE_FOLLOW_INTEGRAL_LIMIT);
 
     /*
      * Keep steering gain and the low-speed floor independent of cruise speed.
@@ -182,8 +254,9 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         clampf(base_speed, minimum_track_speed, cruise_speed_mm_s);
 
     float correction =
-        LINE_FOLLOW_KP_MM_S * controller->control_error +
-        LINE_FOLLOW_KD_MM_S * derivative;
+        pid->p * controller->control_error +
+        pid->i * controller->integral_error +
+        pid->d * derivative;
     correction = clampf(correction,
                         -LINE_FOLLOW_MAX_CORRECTION,
                         LINE_FOLLOW_MAX_CORRECTION);
@@ -197,4 +270,16 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
     output.right_mm_s =
         clampf(base_speed - correction, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
     return output;
+}
+
+LineFollowOutput line_follow_step(LineFollowController *controller,
+                                  uint8_t line_mask,
+                                  int16_t position_error,
+                                  float cruise_speed_mm_s)
+{
+    return line_follow_step_with_pid(controller,
+                                     line_mask,
+                                     position_error,
+                                     cruise_speed_mm_s,
+                                     &k_default_pid);
 }

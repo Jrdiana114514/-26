@@ -213,13 +213,44 @@ python tests/line_follow_profile_source_test.py -v
 
 ## 实车调试顺序
 
+### Auto PID 整圈调参模式
+
+当前固件在 `src/include/app_tasks.h` 中启用了
+`LINE_PID_TUNING_ENABLED=1`，用于对接
+`E:\项目\大一下\IT杯电赛\auto PID` 的
+`mspm0_line_follower` 硬件 profile。调参对象仅为 100 Hz 巡线外环；
+电机驱动板的速度内环 PID 保持 `0.8 / 0.06 / 0.5` 不变。
+
+UART0/XDS110（115200 8N1）的每轮数据为：
+
+```text
+# RUN_START
+timestamp_ms,0,-line_error,steering_mm_s,line_error,p,i,d
+...
+# RUN_END:FINISHED|LINE_LOST|HOST_STOP|RUN_TIMEOUT
+```
+
+上位机可在停车状态发送：
+
+```text
+SET P:14 I:0 D:30
+STATUS
+STOP
+```
+
+固件拒绝越界参数（`P > 25`、`I > 0.5`、`D > 50` 或任一负值），
+也拒绝运行中改参。丢线、主机 `STOP`、完成一圈或连续运行 60 秒都会停车；
+工具只在收到 `RUN_END` 后分析本圈并产生下一组参数。每轮看到工具输出
+`Applied new PID parameters` 后，把车放回 A 点并按正常启动键开始下一圈。
+
+调参结束并固化最佳参数后，应把 `LINE_PID_TUNING_ENABLED` 改为 `0`，
+恢复比赛用的详细 trace 日志并重新构建。
+
 1. 电机映射已确认：M4 左轮、M2 右轮，正速度均向前。
 2. 手持黑线依次移到 X4、X5、X3、X6，确认 X4/X5 均为左右等速，X3/X6
    开始产生方向相反且大小对称的轮速差。
-3. 当前先保持 160 mm/s、外环 PD、探头迟滞和电机板 PID 全部不变，采集一次完整
-   100 Hz `T,...` 日志；确认 `ring_drop`、`uart_drop` 是否保持为 0。相邻 `cseq`
-   的 `run_ms` 应相差约 10 ms，1 秒内应约有 100 条控制记录；若仍相差约 30 ms，
-   说明电机 UART 发送周期修复尚未烧录或没有生效。
+3. 当前先保持 160 mm/s、外环基线 `14 / 0 / 30`、探头迟滞和电机板 PID
+   全部不变，让 Auto PID 采集一整圈基准 CSV；每秒应约有 100 条记录。
 4. 检查起点横线能正常驶离，并在下一次经过 A 时停车。
 5. 测量传感器阵列到车身指定测试点的纵向距离和实际停车偏差。
 6. 确定均匀巡航稳定上限后，改为直线提速、弯道降速，而不是继续整体提速。

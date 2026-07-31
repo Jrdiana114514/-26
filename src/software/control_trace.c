@@ -103,3 +103,34 @@ size_t control_trace_format_csv(char *buffer,
     }
     return (size_t)written;
 }
+
+size_t control_trace_format_pid_tuner_csv(
+    char *buffer,
+    size_t capacity,
+    const ControlTraceSample *sample)
+{
+    if (buffer == NULL || capacity == 0U || sample == NULL) {
+        return 0U;
+    }
+
+    float error = (float)sample->control_error_milli / 1000.0f;
+    float steering =
+        ((float)sample->command_left_mm_s -
+         (float)sample->command_right_mm_s) * 0.5f;
+    int written = snprintf(buffer,
+                           capacity,
+                           "%lu,0.000,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\r\n",
+                           (unsigned long)sample->run_elapsed_ms,
+                           (double)-error,
+                           (double)steering,
+                           (double)error,
+                           (double)sample->pid_p,
+                           (double)sample->pid_i,
+                           (double)sample->pid_d);
+
+    if (written <= 0 || (size_t)written >= capacity) {
+        buffer[0] = '\0';
+        return 0U;
+    }
+    return (size_t)written;
+}
