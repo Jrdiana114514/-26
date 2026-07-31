@@ -38,11 +38,10 @@ volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
 volatile uint32_t g_ctrl_elapsed_ms = 0U;
 
 /*
- * 140 mm/s is the source-guided PD validation speed.  Pololu's QTR guidance
- * recommends starting with a small base speed, then increasing it only after
- * the P/D response is stable.
+ * 160 mm/s is stable while 180 mm/s is marginal. Test their midpoint after
+ * removing the filtered-D experiment that caused growing oscillation.
  */
-#define LF_CRUISE_SPEED_MM_S          140.0f
+#define LF_CRUISE_SPEED_MM_S          170.0f
 #define CONTROL_PERIOD_MS             10U
 #define LINE_SENSOR_WARMUP_MS         20000U
 #define BUTTON_DEBOUNCE_CYCLES        3U

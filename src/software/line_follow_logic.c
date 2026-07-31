@@ -2,12 +2,12 @@
 
 #include <stddef.h>
 
-#define LINE_FOLLOW_CENTER_DEADBAND     0.50f
-#define LINE_FOLLOW_KP_MM_S            14.0f
-#define LINE_FOLLOW_KD_MM_S            30.0f
-#define LINE_FOLLOW_MAX_CORRECTION      45.0f
-#define LINE_FOLLOW_CURVE_SLOWDOWN     16.0f
-#define LINE_FOLLOW_MIN_TRACK_SPEED    100.0f
+#define LINE_FOLLOW_REFERENCE_SPEED_MM_S       140.0f
+#define LINE_FOLLOW_KP_AT_REFERENCE_MM_S        14.0f
+#define LINE_FOLLOW_KD_AT_REFERENCE_MM_S        30.0f
+#define LINE_FOLLOW_MAX_CORRECTION_AT_REFERENCE 45.0f
+#define LINE_FOLLOW_SLOWDOWN_AT_REFERENCE       16.0f
+#define LINE_FOLLOW_MIN_SPEED_AT_REFERENCE     100.0f
 #define LINE_FOLLOW_MARKER_SPEED       140.0f
 #define LINE_FOLLOW_SEARCH_SPEED        60.0f
 #define LINE_FOLLOW_SEARCH_CORRECTION   20.0f
@@ -151,14 +151,13 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
     controller->lost_cycles = 0U;
 
     float raw_error = (float)position_error / 1000.0f;
-    controller->control_error =
-        (absf(raw_error) <= LINE_FOLLOW_CENTER_DEADBAND) ? 0.0f : raw_error;
+    controller->control_error = raw_error;
 
     /*
      * Direct PD follows the structure used by Pololu's documented QTR line
-     * follower and 3pi+ example.  The derivative is deliberately taken from
-     * the current position error so it can cancel a turn as the line returns
-     * to center instead of adding another low-pass delay.
+     * follower and 3pi+ example. The derivative uses only the current
+     * position change. It is not low-pass filtered: the 180 mm/s track test
+     * showed that extending D across later samples adds destabilizing lag.
      *
      * https://pololu.github.io/qtr-sensors-arduino/md_usage.html#pid-control
      * https://github.com/pololu/pololu-3pi-2040-robot/blob/master/micropython_demo/line_follower.py
@@ -167,19 +166,31 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         controller->control_error - controller->previous_error;
     controller->previous_error = controller->control_error;
 
+    /*
+     * Scale the proven 140 mm/s wheel profile with cruise speed. This keeps
+     * the inner/outer wheel ratio, and therefore nominal path curvature,
+     * unchanged while speed is raised one test step at a time.
+     */
+    float speed_scale =
+        cruise_speed_mm_s / LINE_FOLLOW_REFERENCE_SPEED_MM_S;
     float base_speed = cruise_speed_mm_s -
-        LINE_FOLLOW_CURVE_SLOWDOWN * absf(controller->control_error);
+        LINE_FOLLOW_SLOWDOWN_AT_REFERENCE * speed_scale *
+        absf(controller->control_error);
     float minimum_track_speed =
-        clampf(LINE_FOLLOW_MIN_TRACK_SPEED, 0.0f, cruise_speed_mm_s);
+        clampf(LINE_FOLLOW_MIN_SPEED_AT_REFERENCE * speed_scale,
+               0.0f,
+               cruise_speed_mm_s);
     base_speed =
         clampf(base_speed, minimum_track_speed, cruise_speed_mm_s);
 
-    float correction =
-        LINE_FOLLOW_KP_MM_S * controller->control_error +
-        LINE_FOLLOW_KD_MM_S * derivative;
+    float correction = speed_scale *
+        (LINE_FOLLOW_KP_AT_REFERENCE_MM_S * controller->control_error +
+         LINE_FOLLOW_KD_AT_REFERENCE_MM_S * derivative);
+    float max_correction =
+        LINE_FOLLOW_MAX_CORRECTION_AT_REFERENCE * speed_scale;
     correction = clampf(correction,
-                        -LINE_FOLLOW_MAX_CORRECTION,
-                        LINE_FOLLOW_MAX_CORRECTION);
+                        -max_correction,
+                        max_correction);
 
     /*
      * Negative error: line is on the left, so slow the left wheel and speed
