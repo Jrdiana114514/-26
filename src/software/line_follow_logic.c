@@ -8,8 +8,6 @@
 #define LINE_FOLLOW_MAX_CORRECTION_AT_REFERENCE 45.0f
 #define LINE_FOLLOW_SLOWDOWN_AT_REFERENCE       16.0f
 #define LINE_FOLLOW_MIN_SPEED_AT_REFERENCE     100.0f
-/* Ten 10 ms steps from zero to the 140 mm/s reference cruise speed. */
-#define LINE_FOLLOW_MAX_WHEEL_DELTA_AT_REFERENCE 14.0f
 #define LINE_FOLLOW_MARKER_SPEED       140.0f
 #define LINE_FOLLOW_SEARCH_SPEED        60.0f
 #define LINE_FOLLOW_SEARCH_CORRECTION   20.0f
@@ -29,39 +27,6 @@ static float clampf(float value, float low, float high)
 static float absf(float value)
 {
     return (value < 0.0f) ? -value : value;
-}
-
-static float slew_toward(float current, float target, float max_delta)
-{
-    if (target > current + max_delta) {
-        return current + max_delta;
-    }
-    if (target < current - max_delta) {
-        return current - max_delta;
-    }
-    return target;
-}
-
-static void remember_wheel_commands(LineFollowController *controller,
-                                    const LineFollowOutput *output)
-{
-    controller->previous_left_mm_s = output->left_mm_s;
-    controller->previous_right_mm_s = output->right_mm_s;
-}
-
-static void apply_track_slew(LineFollowController *controller,
-                             LineFollowOutput *output,
-                             float max_delta)
-{
-    output->left_mm_s =
-        slew_toward(controller->previous_left_mm_s,
-                    output->left_mm_s,
-                    max_delta);
-    output->right_mm_s =
-        slew_toward(controller->previous_right_mm_s,
-                    output->right_mm_s,
-                    max_delta);
-    remember_wheel_commands(controller, output);
 }
 
 static uint8_t count_active_sensors(uint8_t mask)
@@ -130,8 +95,6 @@ void line_follow_reset(LineFollowController *controller)
 
     controller->control_error = 0.0f;
     controller->previous_error = 0.0f;
-    controller->previous_left_mm_s = 0.0f;
-    controller->previous_right_mm_s = 0.0f;
     controller->lost_cycles = 0U;
 }
 
@@ -155,17 +118,6 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
     cruise_speed_mm_s =
         clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
 
-    if (cruise_speed_mm_s <= 0.0f) {
-        controller->previous_left_mm_s = 0.0f;
-        controller->previous_right_mm_s = 0.0f;
-        return output;
-    }
-
-    float speed_scale =
-        cruise_speed_mm_s / LINE_FOLLOW_REFERENCE_SPEED_MM_S;
-    float max_wheel_delta =
-        LINE_FOLLOW_MAX_WHEEL_DELTA_AT_REFERENCE * speed_scale;
-
     if (output.kind == LINE_FOLLOW_MARKER) {
         float marker_speed =
             clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MARKER_SPEED);
@@ -174,7 +126,6 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         controller->previous_error = 0.0f;
         output.left_mm_s = marker_speed;
         output.right_mm_s = marker_speed;
-        apply_track_slew(controller, &output, max_wheel_delta);
         return output;
     }
 
@@ -182,7 +133,6 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         controller->lost_cycles++;
         if (controller->lost_cycles >= LINE_FOLLOW_LOST_STOP_CYCLES) {
             output.should_stop = true;
-            remember_wheel_commands(controller, &output);
             return output;
         }
 
@@ -195,7 +145,6 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
 
         output.left_mm_s = LINE_FOLLOW_SEARCH_SPEED + correction;
         output.right_mm_s = LINE_FOLLOW_SEARCH_SPEED - correction;
-        remember_wheel_commands(controller, &output);
         return output;
     }
 
@@ -222,6 +171,8 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
      * the inner/outer wheel ratio, and therefore nominal path curvature,
      * unchanged while speed is raised one test step at a time.
      */
+    float speed_scale =
+        cruise_speed_mm_s / LINE_FOLLOW_REFERENCE_SPEED_MM_S;
     float base_speed = cruise_speed_mm_s -
         LINE_FOLLOW_SLOWDOWN_AT_REFERENCE * speed_scale *
         absf(controller->control_error);
@@ -249,6 +200,5 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         clampf(base_speed + correction, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
     output.right_mm_s =
         clampf(base_speed - correction, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
-    apply_track_slew(controller, &output, max_wheel_delta);
     return output;
 }

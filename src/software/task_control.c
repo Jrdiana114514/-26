@@ -6,10 +6,9 @@
  *    sensor warm-up (20 s) -> wait for a debounced PA18 press -> follow line
  *    -> enable finish detection after 5 s -> stop on the next A marker.
  *
- *  The outer controller is a direct PD controller with wheel-command slew
- *  limiting. Integral action is not used: the driver board already closes
- *  wheel speed internally, while outer integral wind-up made the discrete
- *  8-channel line signal oscillate.
+ *  The outer controller is a direct PD controller. Integral action is not
+ *  used: the driver board already closes wheel speed internally, while outer
+ *  integral wind-up made the discrete 8-channel line signal oscillate.
  */
 
 #include "ti_msp_dl_config.h"
