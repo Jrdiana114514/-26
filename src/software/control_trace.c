@@ -2,7 +2,6 @@
 
 #include <stddef.h>
 #include <stdio.h>
-#include <string.h>
 
 void control_trace_reset(ControlTraceBuffer *buffer)
 {
@@ -10,7 +9,10 @@ void control_trace_reset(ControlTraceBuffer *buffer)
         return;
     }
 
-    memset(buffer, 0, sizeof(*buffer));
+    buffer->head = 0U;
+    buffer->tail = 0U;
+    buffer->count = 0U;
+    buffer->dropped = 0U;
 }
 
 void control_trace_push(ControlTraceBuffer *buffer,

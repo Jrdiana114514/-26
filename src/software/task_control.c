@@ -37,6 +37,57 @@ float g_ctrl_err_right   = 0.0f;
 volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
 volatile uint32_t g_ctrl_elapsed_ms = 0U;
 
+static ControlTraceBuffer g_control_trace;
+
+static int16_t trace_round_speed(float value)
+{
+    if (value >= 32767.0f) {
+        return 32767;
+    }
+    if (value <= -32768.0f) {
+        return -32768;
+    }
+    return (int16_t)(value + ((value >= 0.0f) ? 0.5f : -0.5f));
+}
+
+static void reset_control_trace(void)
+{
+    taskENTER_CRITICAL();
+    control_trace_reset(&g_control_trace);
+    taskEXIT_CRITICAL();
+}
+
+static void push_control_trace(const ControlTraceSample *sample)
+{
+    taskENTER_CRITICAL();
+    control_trace_push(&g_control_trace, sample);
+    taskEXIT_CRITICAL();
+}
+
+bool app_control_trace_pop(ControlTraceSample *sample,
+                           uint32_t *ring_dropped)
+{
+    bool popped;
+
+    taskENTER_CRITICAL();
+    popped = control_trace_pop(&g_control_trace, sample);
+    if (ring_dropped != NULL) {
+        *ring_dropped = control_trace_dropped(&g_control_trace);
+    }
+    taskEXIT_CRITICAL();
+    return popped;
+}
+
+uint16_t app_control_trace_pending(void)
+{
+    uint16_t pending;
+
+    taskENTER_CRITICAL();
+    pending = control_trace_pending(&g_control_trace);
+    taskEXIT_CRITICAL();
+    return pending;
+}
+
 /*
  * 160 mm/s completed a stable 45.491 s lap. The 170 mm/s midpoint test
  * oscillated from X1 to X8 and lost the line after 13.369 s, so return to the
@@ -80,6 +131,7 @@ void vCarCtrlTask(void *pvParameters)
 
     TickType_t xLastWakeTime = xTaskGetTickCount();
     TickType_t run_start_tick = 0U;
+    uint32_t control_sequence = 0U;
 
     LineFollowController controller;
     line_follow_reset(&controller);
@@ -101,6 +153,9 @@ void vCarCtrlTask(void *pvParameters)
                 g_ctrl_state = CAR_CTRL_WAIT_START;
             }
         } else if (g_ctrl_state == CAR_CTRL_WAIT_START) {
+            LineTelemetrySnapshot start_line = {0};
+            bool has_line_sample = app_line_telemetry_read(&start_line);
+
             if (!pressed) {
                 button_released = true;
                 button_press_cycles = 0U;
@@ -110,9 +165,11 @@ void vCarCtrlTask(void *pvParameters)
             }
 
             if (button_press_cycles >= BUTTON_DEBOUNCE_CYCLES &&
-                line8_get_mask() != 0U) {
+                has_line_sample && start_line.mask != 0U) {
                 line_follow_reset(&controller);
                 line_finish_reset(&finish_detector);
+                reset_control_trace();
+                control_sequence = 0U;
                 run_start_tick = now;
                 g_ctrl_elapsed_ms = 0U;
                 g_ctrl_state = CAR_CTRL_RUNNING;
@@ -120,30 +177,66 @@ void vCarCtrlTask(void *pvParameters)
                 button_press_cycles = 0U;
             }
         } else if (g_ctrl_state == CAR_CTRL_RUNNING) {
-            uint8_t line_mask = line8_get_mask();
+            LineTelemetrySnapshot line_sample = {0};
+            (void)app_line_telemetry_read(&line_sample);
+
             LineFollowOutput output =
                 line_follow_step(&controller,
-                                 line_mask,
-                                 line8_get_error(),
+                                 line_sample.mask,
+                                 line_sample.error,
                                  LF_CRUISE_SPEED_MM_S);
 
             g_ctrl_elapsed_ms = elapsed_ms(run_start_tick, now);
             g_ctrl_err_left = controller.control_error * 1000.0f;
             g_ctrl_err_right = -g_ctrl_err_left;
 
+            ControlTraceAction trace_action = CONTROL_TRACE_ACTION_SPEED;
+            float command_left = output.left_mm_s;
+            float command_right = output.right_mm_s;
+
             if (line_finish_update(&finish_detector,
                                    output.kind,
                                    g_ctrl_elapsed_ms)) {
                 g_ctrl_state = CAR_CTRL_FINISHED;
                 publish_stop();
+                trace_action = CONTROL_TRACE_ACTION_STOP;
+                command_left = 0.0f;
+                command_right = 0.0f;
             } else if (output.should_stop) {
                 g_ctrl_state = CAR_CTRL_LINE_LOST;
                 publish_stop();
+                trace_action = CONTROL_TRACE_ACTION_STOP;
+                command_left = 0.0f;
+                command_right = 0.0f;
             } else {
                 g_ctrl_speed_left = output.left_mm_s;
                 g_ctrl_speed_right = output.right_mm_s;
                 motor_send_speed_mm_s(output.left_mm_s, output.right_mm_s);
             }
+
+            MotorTelemetrySnapshot motor_sample = {0};
+            (void)app_motor_telemetry_read(&motor_sample);
+
+            ControlTraceSample trace_sample = {
+                .control_sequence = ++control_sequence,
+                .run_elapsed_ms = g_ctrl_elapsed_ms,
+                .line_sequence = line_sample.sequence,
+                .motor_sequence = motor_sample.sequence,
+                .line_mask = line_sample.mask,
+                .action = (uint8_t)trace_action,
+                .line_error = line_sample.error,
+                .control_error_milli =
+                    trace_round_speed(controller.control_error * 1000.0f),
+                .command_left_mm_s = trace_round_speed(command_left),
+                .command_right_mm_s = trace_round_speed(command_right),
+                .wheel_left_mm_s =
+                    trace_round_speed(motor_sample.speed_left_mm_s),
+                .wheel_right_mm_s =
+                    trace_round_speed(motor_sample.speed_right_mm_s),
+                .encoder_10ms_left = motor_sample.encoder_10ms_left,
+                .encoder_10ms_right = motor_sample.encoder_10ms_right,
+            };
+            push_control_trace(&trace_sample);
         } else {
             /*
              * Keep the terminal state and elapsed time visible. A deliberate

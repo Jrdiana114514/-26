@@ -4,7 +4,7 @@
  *
  *  vBlueTask   — blink blue LED (PB3) @ 750ms
  *  vGreenTask  — blink green LED (PB2) @ 1000ms
- *  vLoggerTask — prints compact line/motor tuning telemetry via DMA-UART @ 2Hz
+ *  vLoggerTask — prints 100 Hz control traces while running, 2 Hz otherwise
  */
 
 #include "include/app_tasks.h"
@@ -25,6 +25,51 @@ extern void i2c_scan_print_results(void);
 /* ---- Semaphores (created in main.c) ---- */
 extern SemaphoreHandle_t g_scanDoneSem;
 extern SemaphoreHandle_t g_motorDoneSem;
+
+#define LOGGER_PERIOD_MS          10U
+#define LOGGER_IDLE_LOG_DIVIDER   50U
+
+static void logger_send_legacy_status(void)
+{
+    char buf[UART_TX_BUF_SIZE];
+    unsigned long ticks = xTaskGetTickCount();
+    unsigned long secs = ticks / configTICK_RATE_HZ;
+    unsigned long ms =
+        (ticks % configTICK_RATE_HZ) * 1000UL / configTICK_RATE_HZ;
+
+    LineTelemetrySnapshot line = {0};
+    MotorTelemetrySnapshot motor = {0};
+    (void)app_line_telemetry_read(&line);
+    (void)app_motor_telemetry_read(&motor);
+
+    uint16_t msync = motor_get_smooth_sync_rate();
+    int n = snprintf(buf,
+                     sizeof(buf),
+                     "[%lu.%03lus] state:%u run:%lums | "
+                     "line mask:0x%02X cnt:%u pos:%d err:%+d ctrl:%+.0f | "
+                     "cmd L:%.0f R:%.0f | wheel L:%.0f R:%.0f | "
+                     "d10 L:%+d R:%+d msync:%u\r\n",
+                     secs,
+                     ms,
+                     (unsigned int)g_ctrl_state,
+                     (unsigned long)g_ctrl_elapsed_ms,
+                     (unsigned int)line.mask,
+                     (unsigned int)line.active_count,
+                     (int)line.position,
+                     (int)line.error,
+                     (double)g_ctrl_err_left,
+                     (double)g_ctrl_speed_left,
+                     (double)g_ctrl_speed_right,
+                     (double)motor.speed_left_mm_s,
+                     (double)motor.speed_right_mm_s,
+                     (int)motor.encoder_10ms_left,
+                     (int)motor.encoder_10ms_right,
+                     (unsigned int)msync);
+
+    if (n > 0 && (size_t)n < sizeof(buf)) {
+        (void)uart_send_async((const uint8_t *)buf, (size_t)n, 0);
+    }
+}
 
 /* ── Blue LED blink ── */
 void vBlueTask(void *pvParameters)
@@ -48,7 +93,7 @@ void vGreenTask(void *pvParameters)
     }
 }
 
-/* ── Logger task (prio 1): compact line/motor telemetry via DMA-UART @ 2Hz ──
+/* Logger task (prio 1): 100 Hz trace while running, 2 Hz status otherwise.
  *
  *  Waits for:
  *   1. g_scanDoneSem  from vI2CScanTask  (I2C bus scan done)
@@ -56,7 +101,6 @@ void vGreenTask(void *pvParameters)
 void vLoggerTask(void *pvParameters)
 {
     (void) pvParameters;
-    TickType_t xLastWakeTime = xTaskGetTickCount();
 
     uart_send_async((const uint8_t *)
         "MSPM0G3507 FreeRTOS — I2C Scan\r\n", 35, 0);
@@ -83,51 +127,59 @@ void vLoggerTask(void *pvParameters)
 
     vTaskDelay(pdMS_TO_TICKS(100));
 
+    TickType_t xLastWakeTime = xTaskGetTickCount();
+    CarCtrlState previous_state = g_ctrl_state;
+    uint16_t idle_log_divider = LOGGER_IDLE_LOG_DIVIDER;
+    uint32_t uart_dropped_samples = 0U;
+    bool trace_header_pending = false;
+
+    static const char trace_header[] =
+        "TRACE v1 fields in README\r\n";
+
     for (;;) {
-        char buf[UART_TX_BUF_SIZE];
-        unsigned long ticks = xTaskGetTickCount();
-        unsigned long secs  = ticks / configTICK_RATE_HZ;
-        unsigned long ms    = (ticks % configTICK_RATE_HZ) * 1000UL / configTICK_RATE_HZ;
-
-        /* Motor speed + encoder data — read from shadow register */
-        float   spdL_mm_s  = motor_get_speed_left_mm_s();
-        float   spdR_mm_s  = motor_get_speed_right_mm_s();
-
-        uint16_t msync    = motor_get_smooth_sync_rate();
-        int16_t enc10ms_left  = motor_get_encoder_10ms_left();
-        int16_t enc10ms_right = motor_get_encoder_10ms_right();
-
-        /* Line8 sensor data — read from shadow register */
-        int16_t  line_pos   = line8_get_position();
-        int16_t  line_err   = line8_get_error();
-        uint8_t  line_mask  = line8_get_mask();
-        uint8_t  line_cnt   = line8_get_active_count();
-        /* Controller state */
-        float ctrl_spdL = g_ctrl_speed_left;
-        float ctrl_spdR = g_ctrl_speed_right;
-        float ctrl_errL = g_ctrl_err_left;
-
-        int n = snprintf(buf, sizeof(buf),
-                         "[%lu.%03lus] state:%u run:%lums | "
-                         "line mask:0x%02X cnt:%u pos:%d err:%+d ctrl:%+.0f | "
-                         "cmd L:%.0f R:%.0f | wheel L:%.0f R:%.0f | "
-                         "d10 L:%+d R:%+d msync:%u\r\n",
-                         secs, ms,
-                         (unsigned int)g_ctrl_state,
-                         (unsigned long)g_ctrl_elapsed_ms,
-                         (unsigned int) line_mask,
-                         (unsigned int) line_cnt,
-                         (int) line_pos,
-                         (int) line_err,
-                         (double) ctrl_errL,
-                         (double) ctrl_spdL, (double) ctrl_spdR,
-                         (double) spdL_mm_s, (double) spdR_mm_s,
-                         (int) enc10ms_left, (int) enc10ms_right,
-                         (unsigned int) msync);
-
-        if (n > 0 && (size_t) n < sizeof(buf)) {
-            uart_send_async((const uint8_t *) buf, (size_t) n, 0);
+        CarCtrlState state = g_ctrl_state;
+        if (state == CAR_CTRL_RUNNING && previous_state != CAR_CTRL_RUNNING) {
+            trace_header_pending = true;
         }
-        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(500));
+
+        if (trace_header_pending) {
+            if (uart_send_async((const uint8_t *)trace_header,
+                                sizeof(trace_header) - 1U,
+                                0) == pdTRUE) {
+                trace_header_pending = false;
+            }
+            idle_log_divider = 0U;
+        } else if (app_control_trace_pending() != 0U) {
+            ControlTraceSample sample;
+            uint32_t ring_dropped = 0U;
+
+            if (app_control_trace_pop(&sample, &ring_dropped)) {
+                char trace_buf[UART_TX_BUF_SIZE];
+                size_t length = control_trace_format_csv(
+                    trace_buf,
+                    sizeof(trace_buf),
+                    &sample,
+                    ring_dropped,
+                    uart_dropped_samples);
+
+                if (length == 0U ||
+                    uart_send_async((const uint8_t *)trace_buf,
+                                    length,
+                                    0) != pdTRUE) {
+                    uart_dropped_samples++;
+                }
+            }
+            idle_log_divider = 0U;
+        } else if (state != CAR_CTRL_RUNNING) {
+            if (idle_log_divider >= LOGGER_IDLE_LOG_DIVIDER - 1U) {
+                logger_send_legacy_status();
+                idle_log_divider = 0U;
+            } else {
+                idle_log_divider++;
+            }
+        }
+
+        previous_state = state;
+        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(LOGGER_PERIOD_MS));
     }
 }

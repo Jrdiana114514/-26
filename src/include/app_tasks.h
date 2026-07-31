@@ -14,6 +14,7 @@
 
 #include <FreeRTOS.h>
 #include <task.h>
+#include "control_trace.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -55,6 +56,11 @@ typedef struct {
 /* Coherent 100 Hz samples published after each complete shadow update. */
 bool app_line_telemetry_read(LineTelemetrySnapshot *snapshot);
 bool app_motor_telemetry_read(MotorTelemetrySnapshot *snapshot);
+
+/* Non-blocking controller-trace consumer API used by the logger task. */
+bool app_control_trace_pop(ControlTraceSample *sample,
+                           uint32_t *ring_dropped);
+uint16_t app_control_trace_pending(void);
 
 /* ── Controller state (read by logger) ── */
 extern float g_ctrl_speed_left;
