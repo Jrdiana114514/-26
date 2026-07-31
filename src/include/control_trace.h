@@ -9,6 +9,7 @@
 #define CONTROL_TRACE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -55,6 +56,11 @@ bool control_trace_pop(ControlTraceBuffer *buffer,
                        ControlTraceSample *sample);
 uint16_t control_trace_pending(const ControlTraceBuffer *buffer);
 uint32_t control_trace_dropped(const ControlTraceBuffer *buffer);
+size_t control_trace_format_csv(char *buffer,
+                                size_t capacity,
+                                const ControlTraceSample *sample,
+                                uint32_t ring_dropped,
+                                uint32_t uart_dropped);
 
 #ifdef __cplusplus
 }

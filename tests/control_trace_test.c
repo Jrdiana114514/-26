@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 static ControlTraceSample sample_with_sequence(uint32_t sequence)
 {
@@ -69,11 +70,57 @@ static void test_reset_clears_samples_and_drop_counter(void)
     assert(!control_trace_pop(&buffer, &sample));
 }
 
+static void test_csv_record_is_compact_and_unambiguous(void)
+{
+    ControlTraceSample sample = {
+        .control_sequence = 42U,
+        .run_elapsed_ms = 123U,
+        .line_sequence = 9U,
+        .motor_sequence = 11U,
+        .line_mask = 0xA5U,
+        .action = CONTROL_TRACE_ACTION_SPEED,
+        .line_error = -1500,
+        .control_error_milli = -1000,
+        .command_left_mm_s = 120,
+        .command_right_mm_s = 180,
+        .wheel_left_mm_s = 130,
+        .wheel_right_mm_s = 140,
+        .encoder_10ms_left = 370,
+        .encoder_10ms_right = 400,
+    };
+    char record[128];
+
+    size_t length = control_trace_format_csv(record,
+                                              sizeof(record),
+                                              &sample,
+                                              3U,
+                                              4U);
+
+    assert(length == strlen(record));
+    assert(strcmp(record,
+                  "T,42,123,9,A5,-1500,-1000,S,120,180,11,130,140,"
+                  "+370,+400,3,4\r\n") == 0);
+}
+
+static void test_csv_record_rejects_truncated_output(void)
+{
+    ControlTraceSample sample = sample_with_sequence(UINT32_MAX);
+    char record[16];
+
+    assert(control_trace_format_csv(record,
+                                    sizeof(record),
+                                    &sample,
+                                    UINT32_MAX,
+                                    UINT32_MAX) == 0U);
+}
+
 int main(void)
 {
     test_fifo_preserves_every_sample_in_order();
     test_overflow_keeps_newest_samples_and_counts_overwrite();
     test_reset_clears_samples_and_drop_counter();
+    test_csv_record_is_compact_and_unambiguous();
+    test_csv_record_rejects_truncated_output();
     puts("control_trace_test: PASS");
     return 0;
 }
