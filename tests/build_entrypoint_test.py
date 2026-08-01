@@ -29,6 +29,15 @@ class BuildEntrypointTests(unittest.TestCase):
         self.assertIn("${workspaceFolder}/build_tool/build.ps1", task["args"])
         self.assertIn("-Clean", task["args"])
 
+    def test_dslite_flash_task_uses_the_ascii_safe_entrypoint(self):
+        task = self.tasks["MSPM0: Flash (DSLite)"]
+
+        self.assertEqual("process", task["type"])
+        self.assertEqual("powershell.exe", task["command"])
+        self.assertIn("${workspaceFolder}/build_tool/build.ps1", task["args"])
+        self.assertIn("-Flash", task["args"])
+        self.assertNotIn("dependsOn", task)
+
 
 if __name__ == "__main__":
     unittest.main()

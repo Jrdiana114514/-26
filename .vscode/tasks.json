@@ -46,16 +46,23 @@
         },
         {
             "label": "MSPM0: Flash (DSLite)",
-            "type": "shell",
-            "command": "\"C:/ti/ccs2100/ccs/ccs_base/DebugServer/bin/DSLite.exe\" flash -c \"${workspaceFolder}/targetConfigs/MSPM0G3507.ccxml\" -f \"${workspaceFolder}/Debug/empty.hex\"",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/build_tool/build.ps1",
+                "-Flash"
+            ],
             "problemMatcher": [],
             "group": "none",
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
             },
-            "dependsOn": ["MSPM0: Build (Rust)"],
-            "detail": "Flash firmware to MSPM0G3507 via XDS-110 (TI DSLite)"
+            "detail": "Build and flash MSPM0G3507 through an ASCII-safe path via XDS-110"
         },
         {
             "label": "MSPM0: Flash (probe-rs)",

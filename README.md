@@ -148,6 +148,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\build_tool\build.ps1"
 - `Debug/empty.hex`
 - `Debug/empty.map`
 
+构建并通过 XDS110/DSLite 烧录：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\build_tool\build.ps1" -Flash
+```
+
 无硬件依赖的巡线、探头消抖和电机映射测试位于 `tests/`。如果电脑上安装了 Zig：
 
 ```powershell

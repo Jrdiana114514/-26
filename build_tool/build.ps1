@@ -1,10 +1,15 @@
 [CmdletBinding()]
 param(
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$Flash
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ($Clean -and $Flash) {
+    throw "-Clean and -Flash cannot be used together."
+}
 
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $projectBytes = [System.Text.Encoding]::UTF8.GetBytes($projectRoot.ToLowerInvariant())
@@ -78,8 +83,44 @@ $env:CARGO_MANIFEST_DIR = Join-Path $workspaceAlias "build_tool"
 Push-Location $workspaceAlias
 try {
     & $builder
-    exit $LASTEXITCODE
+    $buildExitCode = $LASTEXITCODE
 }
 finally {
     Pop-Location
 }
+
+if ($buildExitCode -ne 0) {
+    exit $buildExitCode
+}
+
+if ($Flash) {
+    $dsLite = "C:\ti\ccs2100\ccs\ccs_base\DebugServer\bin\DSLite.exe"
+    $targetConfig = Join-Path $workspaceAlias "targetConfigs\MSPM0G3507.ccxml"
+    $firmware = Join-Path $workspaceAlias "Debug\empty.hex"
+
+    foreach ($requiredPath in @($dsLite, $targetConfig, $firmware)) {
+        if (-not (Test-Path -LiteralPath $requiredPath)) {
+            throw "Required flash file not found: '$requiredPath'."
+        }
+        if ($requiredPath -match '[^\x00-\x7F]') {
+            throw "DSLite requires an ASCII-only path, got '$requiredPath'."
+        }
+    }
+
+    Write-Host "=== MSPM0 Flash (DSLite) ==="
+    Write-Host "config   : $targetConfig"
+    Write-Host "firmware : $firmware"
+
+    Push-Location $workspaceAlias
+    try {
+        & $dsLite flash -c $targetConfig -f $firmware
+        $flashExitCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+
+    exit $flashExitCode
+}
+
+exit 0
