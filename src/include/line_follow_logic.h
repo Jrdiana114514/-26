@@ -22,7 +22,7 @@ extern "C" {
 #define LINE_FOLLOW_CRUISE_SPEED_MM_S       400.0f
 #define LINE_FOLLOW_POSITION_SIGN             1
 #define LINE_FOLLOW_FPOS_DEADBAND             60
-#define LINE_FOLLOW_PD_KP                   0.10f
+#define LINE_FOLLOW_PD_KP                   0.05f
 #define LINE_FOLLOW_PD_KD                   0.08f
 #define LINE_FOLLOW_PD_REF_SPEED            40.0f
 #define LINE_FOLLOW_PD_GAIN_DIV              3.0f
