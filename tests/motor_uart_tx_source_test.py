@@ -66,6 +66,13 @@ class MotorUartTxSourceTest(unittest.TestCase):
         self.assertIn("motor_get_uart_tx_timeout_count", logger)
         self.assertIn("# UART1_TX_TIMEOUT:%lu", logger)
 
+    def test_control_fault_retries_motor_stop(self) -> None:
+        control = CONTROL_TASK.read_text(encoding="utf-8")
+        body = function_body(control, "void vMotorSafetyTask")
+
+        self.assertIn("CAR_CTRL_CONTROL_FAULT", body)
+        self.assertGreaterEqual(body.count("publish_stop();"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

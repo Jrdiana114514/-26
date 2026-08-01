@@ -255,6 +255,10 @@ void vMotorSafetyTask(void *pvParameters)
                 heartbeat_age_ms)) {
             g_ctrl_state = CAR_CTRL_CONTROL_FAULT;
             publish_stop();
+        } else if (g_ctrl_state == CAR_CTRL_CONTROL_FAULT) {
+            /* The driver board holds its last target. Retry zero commands so
+             * a transient UART1 fault cannot leave that target latched. */
+            publish_stop();
         }
         vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(50U));
     }
