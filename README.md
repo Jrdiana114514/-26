@@ -139,7 +139,7 @@ msync
 ## 构建
 
 ```powershell
-cargo run --manifest-path build_tool/Cargo.toml
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\build_tool\build.ps1"
 ```
 
 输出文件：

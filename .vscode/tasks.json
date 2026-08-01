@@ -3,8 +3,15 @@
     "tasks": [
         {
             "label": "MSPM0: Build (Rust)",
-            "type": "shell",
-            "command": "cargo run --manifest-path=${workspaceFolder}/build_tool/Cargo.toml",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/build_tool/build.ps1"
+            ],
             "problemMatcher": [],
             "group": {
                 "kind": "build",
@@ -19,8 +26,16 @@
         },
         {
             "label": "MSPM0: Clean",
-            "type": "shell",
-            "command": "cargo run --manifest-path=${workspaceFolder}/build_tool/Cargo.toml -- clean",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/build_tool/build.ps1",
+                "-Clean"
+            ],
             "problemMatcher": [],
             "group": "none",
             "presentation": {
