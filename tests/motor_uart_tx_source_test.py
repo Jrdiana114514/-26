@@ -23,15 +23,26 @@ def function_body(source: str, signature: str) -> str:
 
 
 class MotorUartTxSourceTest(unittest.TestCase):
-    def test_speed_command_waits_for_fifo_space_not_uart_idle(self) -> None:
+    def test_speed_command_has_bounded_fifo_wait(self) -> None:
         source = MOTOR_DRIVER.read_text(encoding="utf-8")
         body = function_body(
-            source, "static void motor_uart_send_locked(const char *s)"
+            source, "motor_uart_send_locked(const char *s"
         )
 
-        self.assertIn("DL_UART_Main_transmitDataBlocking", body)
+        self.assertIn("DL_UART_Main_transmitDataCheck", body)
+        self.assertIn("xTaskGetTickCount", body)
+        self.assertIn("timeout_ticks", body)
+        self.assertNotIn("DL_UART_Main_transmitDataBlocking", body)
         self.assertNotIn("DL_UART_Main_isBusy", body)
-        self.assertNotIn("vTaskDelay", body)
+
+    def test_speed_command_does_not_wait_forever_for_tx_mutex(self) -> None:
+        source = MOTOR_DRIVER.read_text(encoding="utf-8")
+        body = function_body(source, "motor_uart_send(const char *s)")
+
+        self.assertIn("MOTOR_UART_TX_TIMEOUT_TICKS", body)
+        self.assertNotIn(
+            "xSemaphoreTake(g_tx_mutex, portMAX_DELAY)", source
+        )
 
 
 if __name__ == "__main__":

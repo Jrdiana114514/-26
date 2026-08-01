@@ -60,6 +60,11 @@
 #define UART_1_IOMUX_TX      (IOMUX_PINCM19)
 #define UART_1_IOMUX_TX_FUNC IOMUX_PINCM19_PF_UART1_TX
 
+/* A complete speed command takes less than 3 ms at 115200 baud. Keep every
+ * UART1 send bounded so a stuck peripheral cannot starve the logger and the
+ * priority-4 motor safety task indefinitely. */
+#define MOTOR_UART_TX_TIMEOUT_TICKS pdMS_TO_TICKS(4U)
+
 /* ====================================================================
  *  RX — interrupt-driven byte queue (matching vendor's ISR pattern)
  * ==================================================================== */
@@ -154,23 +159,33 @@ static bool motor_uart_init(void)
  *  TX — poll FIFO, matching vendor's Send_Motor_ArrayU8 pattern
  * ==================================================================== */
 
-static void motor_uart_send_locked(const char *s)
+static bool motor_uart_send_locked(const char *s, TickType_t timeout_ticks)
 {
-    if (!s || !*s) return;
+    if (!s || !*s) return false;
+
+    TickType_t start_tick = xTaskGetTickCount();
     while (*s) {
-        /* Wait only when the TX FIFO has no room.  Waiting for UART BUSY to
-         * clear here serialized every byte on the wire and stretched the
-         * nominal 10 ms control loop to about 31 ms. */
-        DL_UART_Main_transmitDataBlocking(UART_1_INST, (uint8_t)*s++);
+        while (!DL_UART_Main_transmitDataCheck(
+                    UART_1_INST, (uint8_t)*s)) {
+            if ((xTaskGetTickCount() - start_tick) >= timeout_ticks) {
+                return false;
+            }
+            taskYIELD();
+        }
+        s++;
     }
+    return true;
 }
 
-static void motor_uart_send(const char *s)
+static bool motor_uart_send(const char *s)
 {
-    if (!s || !*s || g_tx_mutex == NULL) return;
-    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
-    motor_uart_send_locked(s);
+    if (!s || !*s || g_tx_mutex == NULL) return false;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) {
+        return false;
+    }
+    bool sent = motor_uart_send_locked(s, MOTOR_UART_TX_TIMEOUT_TICKS);
     xSemaphoreGive(g_tx_mutex);
+    return sent;
 }
 
 /* ====================================================================
@@ -362,11 +377,12 @@ void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
                      (int)m1, (int)m2, (int)m3, (int)m4);
     if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
 
-    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
     if (g_motion_inhibited) {
-        motor_uart_send_locked("$spd:0,0,0,0#");
+        (void)motor_uart_send_locked(
+            "$spd:0,0,0,0#", MOTOR_UART_TX_TIMEOUT_TICKS);
     } else {
-        motor_uart_send_locked(buf);
+        (void)motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
     }
     xSemaphoreGive(g_tx_mutex);
 }
@@ -381,7 +397,7 @@ void motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
 void motor_motion_arm(void)
 {
     if (!motor_is_initialized() || g_tx_mutex == NULL) return;
-    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
     g_motion_inhibited = false;
     xSemaphoreGive(g_tx_mutex);
 }
@@ -397,11 +413,12 @@ void motor_send_pwm(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
                      (int)m1, (int)m2, (int)m3, (int)m4);
     if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
 
-    if (xSemaphoreTake(g_tx_mutex, portMAX_DELAY) != pdTRUE) return;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
     if (g_motion_inhibited) {
-        motor_uart_send_locked("$pwm:0,0,0,0#");
+        (void)motor_uart_send_locked(
+            "$pwm:0,0,0,0#", MOTOR_UART_TX_TIMEOUT_TICKS);
     } else {
-        motor_uart_send_locked(buf);
+        (void)motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
     }
     xSemaphoreGive(g_tx_mutex);
     vTaskDelay(pdMS_TO_TICKS(50));
