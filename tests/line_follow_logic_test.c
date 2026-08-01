@@ -42,9 +42,9 @@ static void test_reference_low_pass_and_pd_first_step(void)
     /* raw=-200, alpha=3: fpos=-60 on the first 10 ms step. */
     assert(out.filtered_position == -60);
     assert(nearly_equal(out.base_speed_mm_s, 160.0f));
-    assert(nearly_equal(out.steering_mm_s, -10.4f));
-    assert(nearly_equal(out.left_mm_s, 149.6f));
-    assert(nearly_equal(out.right_mm_s, 170.4f));
+    assert(nearly_equal(out.steering_mm_s, -16.8f));
+    assert(nearly_equal(out.left_mm_s, 143.2f));
+    assert(nearly_equal(out.right_mm_s, 176.8f));
 }
 
 static void test_400_mm_s_offset_start_avoids_wheel_saturation(void)

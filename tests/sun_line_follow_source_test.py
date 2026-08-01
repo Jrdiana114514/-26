@@ -41,7 +41,7 @@ class SunLineFollowSourceContract(unittest.TestCase):
         )
         self.assertRegex(
             HEADER,
-            r"#define\s+LINE_FOLLOW_PD_KD\s+0\.08f",
+            r"#define\s+LINE_FOLLOW_PD_KD\s+0\.16f",
         )
         self.assertIn("LINE_FOLLOW_PD_KP", SOURCE)
         self.assertIn("LINE_FOLLOW_PD_KD", SOURCE)
