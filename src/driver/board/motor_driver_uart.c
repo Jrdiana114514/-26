@@ -74,6 +74,25 @@ static QueueHandle_t g_rx_queue = NULL;
 static SemaphoreHandle_t g_tx_mutex = NULL;
 /* Starts inhibited and is latched again by every stop path. */
 static volatile bool g_motion_inhibited = true;
+static volatile uint32_t g_tx_timeout_count = 0U;
+
+static void motor_uart_note_tx_timeout(void)
+{
+    taskENTER_CRITICAL();
+    if (g_tx_timeout_count != UINT32_MAX) {
+        g_tx_timeout_count++;
+    }
+    taskEXIT_CRITICAL();
+}
+
+uint32_t motor_get_uart_tx_timeout_count(void)
+{
+    uint32_t count;
+    taskENTER_CRITICAL();
+    count = g_tx_timeout_count;
+    taskEXIT_CRITICAL();
+    return count;
+}
 
 void UART1_IRQHandler(void)
 {
@@ -181,10 +200,14 @@ static bool motor_uart_send(const char *s)
 {
     if (!s || !*s || g_tx_mutex == NULL) return false;
     if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) {
+        motor_uart_note_tx_timeout();
         return false;
     }
     bool sent = motor_uart_send_locked(s, MOTOR_UART_TX_TIMEOUT_TICKS);
     xSemaphoreGive(g_tx_mutex);
+    if (!sent) {
+        motor_uart_note_tx_timeout();
+    }
     return sent;
 }
 
@@ -370,36 +393,52 @@ void motor_send_pid(float kp, float ki, float kd)
  *  Sends $spd:M1,M2,M3,M4#.
  *  Mapping: M2=RIGHT, M4=LEFT.  M1/M3 unused (set to 0). */
 
-void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
+bool motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
 {
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "$spd:%d,%d,%d,%d#",
                      (int)m1, (int)m2, (int)m3, (int)m4);
-    if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
+    if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return false;
 
-    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) {
+        g_motion_inhibited = true;
+        motor_uart_note_tx_timeout();
+        return false;
+    }
+    bool sent;
     if (g_motion_inhibited) {
-        (void)motor_uart_send_locked(
+        sent = motor_uart_send_locked(
             "$spd:0,0,0,0#", MOTOR_UART_TX_TIMEOUT_TICKS);
     } else {
-        (void)motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
+        sent = motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
+    }
+    if (!sent) {
+        g_motion_inhibited = true;
     }
     xSemaphoreGive(g_tx_mutex);
+    if (!sent) {
+        motor_uart_note_tx_timeout();
+    }
+    return sent;
 }
 
-void motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
+bool motor_send_speed_mm_s(float left_mm_s, float right_mm_s)
 {
     MotorChannelPair channels =
         motor_channels_from_wheels(left_mm_s, right_mm_s);
-    motor_send_speed(0, channels.m2, 0, channels.m4);
+    return motor_send_speed(0, channels.m2, 0, channels.m4);
 }
 
-void motor_motion_arm(void)
+bool motor_motion_arm(void)
 {
-    if (!motor_is_initialized() || g_tx_mutex == NULL) return;
-    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
+    if (!motor_is_initialized() || g_tx_mutex == NULL) return false;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) {
+        motor_uart_note_tx_timeout();
+        return false;
+    }
     g_motion_inhibited = false;
     xSemaphoreGive(g_tx_mutex);
+    return true;
 }
 
 /* ---- Direct PWM: raw PWM bypassing board PID ----
@@ -413,14 +452,25 @@ void motor_send_pwm(int16_t m1, int16_t m2, int16_t m3, int16_t m4)
                      (int)m1, (int)m2, (int)m3, (int)m4);
     if (n <= 0 || (size_t)n >= sizeof(buf) || g_tx_mutex == NULL) return;
 
-    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) return;
+    if (xSemaphoreTake(g_tx_mutex, MOTOR_UART_TX_TIMEOUT_TICKS) != pdTRUE) {
+        g_motion_inhibited = true;
+        motor_uart_note_tx_timeout();
+        return;
+    }
+    bool sent;
     if (g_motion_inhibited) {
-        (void)motor_uart_send_locked(
+        sent = motor_uart_send_locked(
             "$pwm:0,0,0,0#", MOTOR_UART_TX_TIMEOUT_TICKS);
     } else {
-        (void)motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
+        sent = motor_uart_send_locked(buf, MOTOR_UART_TX_TIMEOUT_TICKS);
+    }
+    if (!sent) {
+        g_motion_inhibited = true;
     }
     xSemaphoreGive(g_tx_mutex);
+    if (!sent) {
+        motor_uart_note_tx_timeout();
+    }
     vTaskDelay(pdMS_TO_TICKS(50));
 }
 

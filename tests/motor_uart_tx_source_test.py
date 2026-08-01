@@ -4,6 +4,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MOTOR_DRIVER = ROOT / "src" / "driver" / "board" / "motor_driver_uart.c"
+MOTOR_HEADER = ROOT / "src" / "include" / "motor_driver_uart.h"
+CONTROL_TASK = ROOT / "src" / "software" / "task_control.c"
+LOGGER_TASK = ROOT / "src" / "software" / "task_indicator.c"
 
 
 def function_body(source: str, signature: str) -> str:
@@ -43,6 +46,25 @@ class MotorUartTxSourceTest(unittest.TestCase):
         self.assertNotIn(
             "xSemaphoreTake(g_tx_mutex, portMAX_DELAY)", source
         )
+
+    def test_speed_delivery_failure_is_counted_and_faults_control(self) -> None:
+        driver = MOTOR_DRIVER.read_text(encoding="utf-8")
+        header = MOTOR_HEADER.read_text(encoding="utf-8")
+        control = CONTROL_TASK.read_text(encoding="utf-8")
+
+        self.assertIn("g_tx_timeout_count", driver)
+        self.assertIn("motor_get_uart_tx_timeout_count", header)
+        self.assertIn("bool motor_send_speed_mm_s", header)
+        self.assertIn("bool motor_motion_arm", header)
+        self.assertIn("if (!motor_motion_arm())", control)
+        self.assertIn("if (!motor_send_speed_mm_s", control)
+        self.assertIn("CAR_CTRL_CONTROL_FAULT", control)
+
+    def test_uart1_timeout_counter_is_reported_without_changing_pid_csv(self) -> None:
+        logger = LOGGER_TASK.read_text(encoding="utf-8")
+
+        self.assertIn("motor_get_uart_tx_timeout_count", logger)
+        self.assertIn("# UART1_TX_TIMEOUT:%lu", logger)
 
 
 if __name__ == "__main__":

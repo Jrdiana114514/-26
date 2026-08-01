@@ -336,8 +336,12 @@ void vCarCtrlTask(void *pvParameters)
                 control_sequence = 0U;
                 run_start_tick = now;
                 g_ctrl_elapsed_ms = 0U;
-                motor_motion_arm();
-                g_ctrl_state = CAR_CTRL_RUNNING;
+                if (!motor_motion_arm()) {
+                    g_ctrl_state = CAR_CTRL_CONTROL_FAULT;
+                    publish_stop();
+                } else {
+                    g_ctrl_state = CAR_CTRL_RUNNING;
+                }
                 button_released = false;
                 button_press_cycles = 0U;
             }
@@ -385,7 +389,14 @@ void vCarCtrlTask(void *pvParameters)
             } else {
                 g_ctrl_speed_left = output.left_mm_s;
                 g_ctrl_speed_right = output.right_mm_s;
-                motor_send_speed_mm_s(output.left_mm_s, output.right_mm_s);
+                if (!motor_send_speed_mm_s(
+                        output.left_mm_s, output.right_mm_s)) {
+                    g_ctrl_state = CAR_CTRL_CONTROL_FAULT;
+                    publish_stop();
+                    trace_action = CONTROL_TRACE_ACTION_STOP;
+                    command_left = 0.0f;
+                    command_right = 0.0f;
+                }
             }
 
             MotorTelemetrySnapshot motor_sample = {0};

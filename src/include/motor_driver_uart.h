@@ -56,13 +56,16 @@ void motor_send_pid(float kp, float ki, float kd);
  *  Sends $spd:M1,M2,M3,M4#.  M1/M3 should be 0 for our 2-wheel car.
  *  Mapping: M2=RIGHT, M4=LEFT.
  */
-void motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
+bool motor_send_speed(int16_t m1, int16_t m2, int16_t m3, int16_t m4);
 
 /* Speed in mm/s — maps left to M4 and right to M2, then sends $spd:. */
-void motor_send_speed_mm_s(float left_mm_s, float right_mm_s);
+bool motor_send_speed_mm_s(float left_mm_s, float right_mm_s);
 
 /* Clear the stop latch immediately before a deliberate new run. */
-void motor_motion_arm(void);
+bool motor_motion_arm(void);
+
+/* Number of UART1 command deliveries that exceeded the bounded TX wait. */
+uint32_t motor_get_uart_tx_timeout_count(void);
 
 /* ---- Direct PWM (raw, bypasses board PID) ----
  *

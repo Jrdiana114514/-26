@@ -139,6 +139,7 @@ void vLoggerTask(void *pvParameters)
     CarCtrlState run_end_state = CAR_CTRL_WAIT_START;
     bool tuning_ack_pending = false;
     ControlTuningAck tuning_ack = {0};
+    uint32_t reported_uart1_tx_timeouts = 0U;
 
 #if LINE_PID_TUNING_ENABLED
     static const char trace_header[] = "# RUN_START\r\n";
@@ -149,6 +150,7 @@ void vLoggerTask(void *pvParameters)
 
     for (;;) {
         CarCtrlState state = g_ctrl_state;
+        uint32_t uart1_tx_timeouts = motor_get_uart_tx_timeout_count();
         if (state == CAR_CTRL_RUNNING && previous_state != CAR_CTRL_RUNNING) {
             trace_header_pending = true;
         }
@@ -178,6 +180,21 @@ void vLoggerTask(void *pvParameters)
                                 sizeof(trace_header) - 1U,
                                 0) == pdTRUE) {
                 trace_header_pending = false;
+            }
+            idle_log_divider = 0U;
+        } else if (uart1_tx_timeouts != reported_uart1_tx_timeouts) {
+            char timeout_buf[48];
+            int timeout_length = snprintf(
+                timeout_buf,
+                sizeof(timeout_buf),
+                "# UART1_TX_TIMEOUT:%lu\r\n",
+                (unsigned long)uart1_tx_timeouts);
+            if (timeout_length > 0 &&
+                (size_t)timeout_length < sizeof(timeout_buf) &&
+                uart_send_async((const uint8_t *)timeout_buf,
+                                (size_t)timeout_length,
+                                0) == pdTRUE) {
+                reported_uart1_tx_timeouts = uart1_tx_timeouts;
             }
             idle_log_divider = 0U;
         } else if (app_control_trace_pending() != 0U) {
