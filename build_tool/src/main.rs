@@ -95,6 +95,13 @@ const C_FILES: &[(&str, &str)] = &[
     ("heap_4.c",        "rtos/FreeRTOS/MemMang/heap_4.c"),
 ];
 
+const UART0_RX_TEST_C_FILES: &[(&str, &str)] = &[
+    ("ti_msp_dl_config.c", "Debug/ti_msp_dl_config.c"),
+    ("startup_mspm0g350x_ticlang.c",
+     "C:/ti/mspm0_sdk_2_10_00_04/source/ti/devices/msp/m0p/startup_system_files/ticlang/startup_mspm0g350x_ticlang.c"),
+    ("uart0_rx_test.c", "src/diagnostics/uart0_rx_test.c"),
+];
+
 const OBJS: &[&str] = &[
     "ti_msp_dl_config",
     "startup_mspm0g350x_ticlang",
@@ -140,6 +147,12 @@ const OBJS: &[&str] = &[
     "portasm",
     "heap_4",
     "PTLS",
+];
+
+const UART0_RX_TEST_OBJS: &[&str] = &[
+    "ti_msp_dl_config",
+    "startup_mspm0g350x_ticlang",
+    "uart0_rx_test",
 ];
 
 // ---------- helpers ----------
@@ -201,10 +214,18 @@ fn run_with_retry(make_cmd: impl Fn() -> Command, label: &str) {
 fn main() -> ExitCode {
     let project = project_dir();
     let debug = project.join("Debug");
+    let uart0_rx_test = std::env::args().skip(1).any(|arg| arg == "--uart0-rx-test");
+    let (c_files, objs, syscfg_name, image_name) = if uart0_rx_test {
+        (UART0_RX_TEST_C_FILES, UART0_RX_TEST_OBJS,
+         "uart0_rx_test.syscfg", "uart0_rx_test")
+    } else {
+        (C_FILES, OBJS, "empty.syscfg", "empty")
+    };
 
     println!("=== MSPM0 Build Tool (Rust) ===");
     println!("project : {}", plain(&project));
     println!("debug   : {}", plain(&debug));
+    println!("image   : {image_name}");
 
     // --- 1. SysConfig ---
     println!("\n--- SysConfig ---");
@@ -213,7 +234,7 @@ fn main() -> ExitCode {
             let mut c = Command::new(SYSCONFIG);
             c.args(["-s", PRODUCT_JSON])
                 .arg("--script")
-                .arg(plain(&project.join("empty.syscfg")))
+                .arg(plain(&project.join(syscfg_name)))
                 .arg("-o")
                 .arg(plain(&debug))
                 .arg("--compiler")
@@ -226,7 +247,7 @@ fn main() -> ExitCode {
 
     // --- 2. Compile ---
     println!("\n--- Compile ---");
-    for (label, src) in C_FILES {
+    for (label, src) in c_files {
         let src_path = if src.starts_with("C:") || src.starts_with("c:") {
             src.to_string()
         } else {
@@ -283,9 +304,9 @@ fn main() -> ExitCode {
 
     // --- 3. Link ---
     println!("\n--- Link ---");
-    let elf = plain(&debug.join("empty.out"));
-    let map = plain(&debug.join("empty.map"));
-    let link_xml = plain(&debug.join("empty_linkInfo.xml"));
+    let elf = plain(&debug.join(format!("{image_name}.out")));
+    let map = plain(&debug.join(format!("{image_name}.map")));
+    let link_xml = plain(&debug.join(format!("{image_name}_linkInfo.xml")));
     let linker_cmd = plain(&debug.join("device_linker.cmd"));
     let project_str = plain(&project);
     let debug_str = plain(&debug);
@@ -306,7 +327,7 @@ fn main() -> ExitCode {
                 .arg(format!("-Wl,--xml_link_info={}", &link_xml))
                 .arg("-Wl,--rom_model")
                 .args(["-o", &elf]);
-            for ob in OBJS {
+            for ob in objs {
                 c.arg(plain(&debug.join(format!("{ob}.o"))));
             }
             c.args(["-Wl,-l", &linker_cmd])
@@ -322,7 +343,7 @@ fn main() -> ExitCode {
 
     // --- 4. Hex ---
     println!("\n--- Hex ---");
-    let hex = plain(&debug.join("empty.hex"));
+    let hex = plain(&debug.join(format!("{image_name}.hex")));
     run_with_retry(
         || {
             let mut c = Command::new(TIARMHEX);
