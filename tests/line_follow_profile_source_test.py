@@ -33,6 +33,17 @@ class LineFollowProfileSourceTest(unittest.TestCase):
         self.assertNotIn("DL_UART_receiveDataBlocking", source)
         self.assertIn("DL_UART_receiveDataCheck", source)
 
+    def test_debug_uart_init_reasserts_pa11_receive_function(self) -> None:
+        source = UART_SOURCE.read_text(encoding="utf-8")
+
+        self.assertIn("DL_UART_Main_disable(UART_0_INST)", source)
+        self.assertIn("DL_GPIO_initPeripheralOutputFunction", source)
+        self.assertIn("GPIO_UART_0_IOMUX_TX", source)
+        self.assertIn("DL_GPIO_initPeripheralInputFunction", source)
+        self.assertIn("GPIO_UART_0_IOMUX_RX", source)
+        self.assertIn("DL_UART_MAIN_RX_FIFO_LEVEL_ONE_ENTRY", source)
+        self.assertIn("DL_UART_Main_enable(UART_0_INST)", source)
+
     def test_tuning_commands_publish_a_logger_ack(self) -> None:
         control = CONTROL_SOURCE.read_text(encoding="utf-8")
         logger = LOGGER_SOURCE.read_text(encoding="utf-8")

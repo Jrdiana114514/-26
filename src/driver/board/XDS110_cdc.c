@@ -56,8 +56,17 @@ void DMA_IRQHandler(void)
 
 void uart_init(void)
 {
-    /* SYSCFG_DL_init() already called SYSCFG_DL_UART_0_init()
-       and SYSCFG_DL_DMA_init() — only need interrupt setup here. */
+    /* Re-assert the exact PA10/PA11 setup proven by the standalone hardware
+     * test.  Keeping this in the UART driver makes receive independent of
+     * other application initialization and leaves line following untouched. */
+    DL_UART_Main_disable(UART_0_INST);
+    DL_GPIO_initPeripheralOutputFunction(
+        GPIO_UART_0_IOMUX_TX, GPIO_UART_0_IOMUX_TX_FUNC);
+    DL_GPIO_initPeripheralInputFunction(
+        GPIO_UART_0_IOMUX_RX, GPIO_UART_0_IOMUX_RX_FUNC);
+    DL_UART_Main_setRXFIFOThreshold(
+        UART_0_INST, DL_UART_MAIN_RX_FIFO_LEVEL_ONE_ENTRY);
+    DL_UART_Main_enable(UART_0_INST);
 
     DL_DMA_enableInterrupt(DMA, DL_DMA_INTERRUPT_CHANNEL0);
     NVIC_EnableIRQ(DMA_INT_IRQn);
