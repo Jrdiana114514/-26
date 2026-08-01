@@ -39,10 +39,7 @@ static void test_finish_detector_accepts_one_marker_sample_after_five_seconds(vo
     LineFinishDetector detector;
     line_finish_reset(&detector);
 
-    /*
-     * The GPIO layer already debounces every sensor for 20-30 ms. A diagonal
-     * pass can expose only four A-marker sensors for one control sample.
-     */
+    /* A diagonal pass can expose only four A-marker sensors for one sample. */
     assert(line_finish_update(&detector,
                               line_follow_classify(0x3CU),
                               LINE_FINISH_MIN_RUN_MS));
@@ -73,6 +70,20 @@ static void test_centered_line_drives_straight(void)
     assert(nearly_equal(out.left_mm_s, 220.0f));
 }
 
+static void test_extreme_error_reaches_turn_command_without_outer_slew_lag(void)
+{
+    LineFollowController controller;
+    line_follow_reset(&controller);
+
+    (void)line_follow_step(&controller, 0x18U, 0, 140.0f);
+    LineFollowOutput edge =
+        line_follow_step(&controller, 0x80U, 3500, 140.0f);
+
+    /* The motor board already filters speed through its internal PID. */
+    assert(edge.left_mm_s > edge.right_mm_s);
+    assert(edge.right_mm_s < 80.0f);
+}
+
 static void test_correction_direction_matches_physical_wheels(void)
 {
     LineFollowController controller;
@@ -94,12 +105,12 @@ static void test_either_center_sensor_is_a_straight_deadband(void)
     line_follow_reset(&controller);
 
     LineFollowOutput x4_only =
-        line_follow_step(&controller, 0x08U, -500, 140.0f);
+        line_follow_step(&controller, 0x08U, -500, 160.0f);
     assert(nearly_equal(x4_only.left_mm_s, x4_only.right_mm_s));
 
     line_follow_reset(&controller);
     LineFollowOutput x5_only =
-        line_follow_step(&controller, 0x10U, 500, 140.0f);
+        line_follow_step(&controller, 0x10U, 500, 160.0f);
     assert(nearly_equal(x5_only.left_mm_s, x5_only.right_mm_s));
 }
 
@@ -114,8 +125,14 @@ static void test_derivative_brakes_when_line_returns_to_center(void)
     }
     assert(out.left_mm_s > out.right_mm_s);
 
-    out = line_follow_step(&controller, 0x18U, 0, 140.0f);
-    assert(out.left_mm_s < out.right_mm_s);
+    LineFollowOutput first_center =
+        line_follow_step(&controller, 0x18U, 0, 140.0f);
+    assert(first_center.left_mm_s < first_center.right_mm_s);
+
+    LineFollowOutput second_center =
+        line_follow_step(&controller, 0x18U, 0, 140.0f);
+    assert(nearly_equal(second_center.left_mm_s,
+                        second_center.right_mm_s));
 }
 
 static void test_short_loss_searches_then_stops(void)
@@ -198,6 +215,75 @@ static void test_logged_zigzag_sequence_has_bounded_steering(void)
     }
 }
 
+static float steady_wheel_split(uint8_t mask, int16_t error)
+{
+    LineFollowController controller;
+    line_follow_reset(&controller);
+
+    LineFollowOutput out = {0};
+    for (unsigned int i = 0U; i < 20U; ++i) {
+        out = line_follow_step(&controller, mask, error, 140.0f);
+    }
+    return fabsf(out.left_mm_s - out.right_mm_s);
+}
+
+static void test_outer_weighted_positions_increase_steering_toward_each_edge(void)
+{
+    float right_x5 = steady_wheel_split(0x10U, 500);
+    float right_x6 = steady_wheel_split(0x20U, 1500);
+    float right_x7 = steady_wheel_split(0x40U, 2500);
+    float right_x8 = steady_wheel_split(0x80U, 3500);
+
+    assert(nearly_equal(right_x5, 0.0f));
+    assert(right_x6 > right_x5);
+    assert(right_x7 > right_x6);
+    assert(right_x8 > right_x7);
+
+    float left_x4 = steady_wheel_split(0x08U, -500);
+    float left_x3 = steady_wheel_split(0x04U, -1500);
+    float left_x2 = steady_wheel_split(0x02U, -2500);
+    float left_x1 = steady_wheel_split(0x01U, -3500);
+
+    assert(nearly_equal(left_x4, 0.0f));
+    assert(left_x3 > left_x4);
+    assert(left_x2 > left_x3);
+    assert(left_x1 > left_x2);
+}
+
+static void test_steering_gain_does_not_scale_with_cruise_speed(void)
+{
+    LineFollowController controller_140;
+    LineFollowController controller_160;
+    LineFollowController controller_180;
+    line_follow_reset(&controller_140);
+    line_follow_reset(&controller_160);
+    line_follow_reset(&controller_180);
+
+    LineFollowOutput out_140 = {0};
+    LineFollowOutput out_160 = {0};
+    LineFollowOutput out_180 = {0};
+    for (unsigned int i = 0U; i < 20U; ++i) {
+        out_140 = line_follow_step(&controller_140,
+                                   0x60U,
+                                   2000,
+                                   140.0f);
+        out_160 = line_follow_step(&controller_160,
+                                   0x60U,
+                                   2000,
+                                   160.0f);
+        out_180 = line_follow_step(&controller_180,
+                                   0x60U,
+                                   2000,
+                                   180.0f);
+    }
+
+    float split_140 = out_140.left_mm_s - out_140.right_mm_s;
+    float split_160 = out_160.left_mm_s - out_160.right_mm_s;
+    float split_180 = out_180.left_mm_s - out_180.right_mm_s;
+    assert(nearly_equal(split_160, split_140));
+    assert(nearly_equal(split_180, split_140));
+}
+
 int main(void)
 {
     test_sensor_pattern_classification();
@@ -205,6 +291,7 @@ int main(void)
     test_finish_detector_accepts_one_marker_sample_after_five_seconds();
     test_finish_detector_ignores_x8_false_trigger_on_normal_line();
     test_centered_line_drives_straight();
+    test_extreme_error_reaches_turn_command_without_outer_slew_lag();
     test_correction_direction_matches_physical_wheels();
     test_either_center_sensor_is_a_straight_deadband();
     test_derivative_brakes_when_line_returns_to_center();
@@ -212,6 +299,8 @@ int main(void)
     test_start_marker_is_crossed_straight();
     test_cruise_limit_is_never_exceeded();
     test_logged_zigzag_sequence_has_bounded_steering();
+    test_outer_weighted_positions_increase_steering_toward_each_edge();
+    test_steering_gain_does_not_scale_with_cruise_speed();
     puts("line_follow_logic_test: PASS");
     return 0;
 }

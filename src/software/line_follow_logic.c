@@ -156,9 +156,10 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
 
     /*
      * Direct PD follows the structure used by Pololu's documented QTR line
-     * follower and 3pi+ example.  The derivative is deliberately taken from
-     * the current position error so it can cancel a turn as the line returns
-     * to center instead of adding another low-pass delay.
+     * follower and 3pi+ example. The whole +/-0.5 center band is straight:
+     * this is the profile that completed the track at 140, 160 and 180 mm/s.
+     * When an outer sensor returns to that band, the one-step D term applies
+     * an opposing command instead of continuing the old turn through center.
      *
      * https://pololu.github.io/qtr-sensors-arduino/md_usage.html#pid-control
      * https://github.com/pololu/pololu-3pi-2040-robot/blob/master/micropython_demo/line_follower.py
@@ -167,6 +168,12 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
         controller->control_error - controller->previous_error;
     controller->previous_error = controller->control_error;
 
+    /*
+     * Keep steering gain and the low-speed floor independent of cruise speed.
+     * Scaling them with cruise made the already proven 160 mm/s profile more
+     * aggressive than the earlier 180 mm/s profile and drove edge-to-edge
+     * oscillation.
+     */
     float base_speed = cruise_speed_mm_s -
         LINE_FOLLOW_CURVE_SLOWDOWN * absf(controller->control_error);
     float minimum_track_speed =

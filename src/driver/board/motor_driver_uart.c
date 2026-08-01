@@ -148,10 +148,10 @@ static void motor_uart_send(const char *s)
 {
     if (!s || !*s) return;
     while (*s) {
-        while (DL_UART_Main_isBusy(UART_1_INST)) {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-        DL_UART_Main_transmitData(UART_1_INST, (uint8_t)*s++);
+        /* Wait only when the TX FIFO has no room.  Waiting for UART BUSY to
+         * clear here serialized every byte on the wire and stretched the
+         * nominal 10 ms control loop to about 31 ms. */
+        DL_UART_Main_transmitDataBlocking(UART_1_INST, (uint8_t)*s++);
     }
 }
 

@@ -1,0 +1,69 @@
+/*
+ *  100 Hz line-control diagnostic trace.
+ *
+ *  The ring itself is platform-independent and deliberately does not lock.
+ *  FreeRTOS callers wrap push/pop/drop reads in a short critical section.
+ */
+
+#ifndef CONTROL_TRACE_H
+#define CONTROL_TRACE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CONTROL_TRACE_CAPACITY 64U
+
+typedef enum {
+    CONTROL_TRACE_ACTION_NONE = 0,
+    CONTROL_TRACE_ACTION_SPEED,
+    CONTROL_TRACE_ACTION_STOP
+} ControlTraceAction;
+
+typedef struct {
+    uint32_t control_sequence;
+    uint32_t run_elapsed_ms;
+    uint32_t line_sequence;
+    uint32_t motor_sequence;
+    uint8_t  line_mask;
+    uint8_t  action;
+    int16_t  line_error;
+    int16_t  control_error_milli;
+    int16_t  command_left_mm_s;
+    int16_t  command_right_mm_s;
+    int16_t  wheel_left_mm_s;
+    int16_t  wheel_right_mm_s;
+    int16_t  encoder_10ms_left;
+    int16_t  encoder_10ms_right;
+} ControlTraceSample;
+
+typedef struct {
+    ControlTraceSample samples[CONTROL_TRACE_CAPACITY];
+    uint16_t head;
+    uint16_t tail;
+    uint16_t count;
+    uint32_t dropped;
+} ControlTraceBuffer;
+
+void control_trace_reset(ControlTraceBuffer *buffer);
+void control_trace_push(ControlTraceBuffer *buffer,
+                        const ControlTraceSample *sample);
+bool control_trace_pop(ControlTraceBuffer *buffer,
+                       ControlTraceSample *sample);
+uint16_t control_trace_pending(const ControlTraceBuffer *buffer);
+uint32_t control_trace_dropped(const ControlTraceBuffer *buffer);
+size_t control_trace_format_csv(char *buffer,
+                                size_t capacity,
+                                const ControlTraceSample *sample,
+                                uint32_t ring_dropped,
+                                uint32_t uart_dropped);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CONTROL_TRACE_H */
