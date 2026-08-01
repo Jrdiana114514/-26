@@ -31,7 +31,7 @@ class LineFollowProfileSourceTest(unittest.TestCase):
         source = UART_SOURCE.read_text(encoding="utf-8")
 
         self.assertNotIn("DL_UART_receiveDataBlocking", source)
-        self.assertIn("DL_UART_receiveDataCheck", source)
+        self.assertIn("DL_UART_Main_receiveDataCheck", source)
 
     def test_debug_uart_init_reasserts_pa11_receive_function(self) -> None:
         source = UART_SOURCE.read_text(encoding="utf-8")
@@ -43,6 +43,24 @@ class LineFollowProfileSourceTest(unittest.TestCase):
         self.assertIn("GPIO_UART_0_IOMUX_RX", source)
         self.assertIn("DL_UART_MAIN_RX_FIFO_LEVEL_ONE_ENTRY", source)
         self.assertIn("DL_UART_Main_enable(UART_0_INST)", source)
+
+    def test_debug_uart_uses_interrupt_backed_receive_ring(self) -> None:
+        source = UART_SOURCE.read_text(encoding="utf-8")
+
+        # A complete command arrives in less than one 10 ms control period at
+        # 115200 baud, so polling the hardware FIFO from that task loses bytes.
+        self.assertIn("UART_0_INST_IRQHandler", source)
+        self.assertIn("DL_UART_Main_enableInterrupt", source)
+        self.assertIn("DL_UART_MAIN_INTERRUPT_RX", source)
+        self.assertIn("NVIC_EnableIRQ(UART_0_INST_INT_IRQN)", source)
+        self.assertIn("uart_rx_ring_push", source)
+        self.assertIn("uart_rx_ring_pop", source)
+
+        receive_function = source.split(
+            "bool uart_try_recv_byte", 1
+        )[1]
+        self.assertIn("uart_rx_ring_pop", receive_function)
+        self.assertNotIn("DL_UART_receiveDataCheck", receive_function)
 
     def test_tuning_commands_publish_a_logger_ack(self) -> None:
         control = CONTROL_SOURCE.read_text(encoding="utf-8")
