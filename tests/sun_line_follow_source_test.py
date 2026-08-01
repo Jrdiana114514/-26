@@ -30,11 +30,21 @@ class SunLineFollowSourceContract(unittest.TestCase):
         self.assertNotIn("int16_t position_error", HEADER)
         self.assertNotIn("line8_get_error(),", TASK)
 
-    def test_completed_track_tuning_uses_400_mm_s_cruise(self):
+    def test_400_mm_s_tuning_uses_reduced_outer_pd_gains(self):
         self.assertRegex(
             HEADER,
             r"#define\s+LINE_FOLLOW_CRUISE_SPEED_MM_S\s+400\.0f",
         )
+        self.assertRegex(
+            HEADER,
+            r"#define\s+LINE_FOLLOW_PD_KP\s+0\.10f",
+        )
+        self.assertRegex(
+            HEADER,
+            r"#define\s+LINE_FOLLOW_PD_KD\s+0\.08f",
+        )
+        self.assertIn("LINE_FOLLOW_PD_KP", SOURCE)
+        self.assertIn("LINE_FOLLOW_PD_KD", SOURCE)
         self.assertRegex(
             HEADER,
             r"#define\s+LINE_FOLLOW_SINGLE_SPEED_MULTIPLIER\s+1\.0f",

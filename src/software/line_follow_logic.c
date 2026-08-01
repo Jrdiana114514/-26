@@ -238,8 +238,8 @@ LineFollowOutput line_follow_step(LineFollowController *controller,
 
     float steering_gain_speed =
         (base_speed > cruise_speed_mm_s) ? cruise_speed_mm_s : base_speed;
-    float steering = ((float)proportional * 0.2f +
-                      (float)derivative * 0.3f) *
+    float steering = ((float)proportional * LINE_FOLLOW_PD_KP +
+                      (float)derivative * LINE_FOLLOW_PD_KD) *
                      steering_gain_speed /
                      LINE_FOLLOW_PD_REF_SPEED /
                      LINE_FOLLOW_PD_GAIN_DIV;
