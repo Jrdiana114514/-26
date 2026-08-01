@@ -30,10 +30,10 @@ class SunLineFollowSourceContract(unittest.TestCase):
         self.assertNotIn("int16_t position_error", HEADER)
         self.assertNotIn("line8_get_error(),", TASK)
 
-    def test_track_test_tuning_avoids_single_sensor_speed_jump(self):
+    def test_completed_track_tuning_uses_400_mm_s_cruise(self):
         self.assertRegex(
             HEADER,
-            r"#define\s+LINE_FOLLOW_CRUISE_SPEED_MM_S\s+120\.0f",
+            r"#define\s+LINE_FOLLOW_CRUISE_SPEED_MM_S\s+400\.0f",
         )
         self.assertRegex(
             HEADER,
