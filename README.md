@@ -184,6 +184,37 @@ cargo run --manifest-path build_tool/Cargo.toml
 - `Debug/empty.hex`
 - `Debug/empty.map`
 
+### PA10/PA11 独立串口接收测试
+
+下面的诊断镜像与巡线程序完全分离，只初始化 UART0，不启动 FreeRTOS，
+也不初始化巡线、I2C、UART1 或电机控制：
+
+```powershell
+cargo run --manifest-path build_tool/Cargo.toml --release -- --uart0-rx-test
+```
+
+输出文件为 `Debug/uart0_rx_test.out` 和 `Debug/uart0_rx_test.hex`。烧录并重新上电后，
+115200 8N1 串口应首先收到：
+
+```text
+# UART0_RX_TEST READY PA10=TX PA11=RX BAUD=115200
+# SEND ASCII TEXT FOLLOWED BY CR OR LF
+```
+
+电脑发送 `TEST123` 并附带 CR 或 LF 后，应收到类似：
+
+```text
+# RX_LINE:1 LEN:7 TOTAL:8 DATA:TEST123
+```
+
+- 能看到 `READY` 但没有 `RX_LINE`：PA10 上行正常，故障在无线下行、模块 TX 到
+  PA11 的接线或 PA11 电气输入路径。
+- 能看到 `RX_LINE`：PA11 与无线双向链路正常，再检查正式固件的接收任务和协议。
+- 连 `READY` 都没有：先检查 PA10、波特率、模块配对和串口号。
+
+诊断固件不会向电机板发送停车命令，烧录前应确认电机板最后指令为零并架空驱动轮。
+测试结束后重新运行普通构建命令并烧录 `Debug/empty.out`，即可恢复巡线固件。
+
 无硬件依赖的巡线、探头消抖和电机映射测试位于 `tests/`。如果电脑上安装了 Zig：
 
 ```powershell
