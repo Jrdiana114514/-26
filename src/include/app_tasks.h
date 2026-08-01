@@ -36,10 +36,11 @@ typedef enum {
 } CarCtrlState;
 
 /* ── Controller state (read by logger) ── */
-extern float g_ctrl_speed_left;
-extern float g_ctrl_speed_right;
-extern float g_ctrl_err_left;
-extern float g_ctrl_err_right;
+extern volatile float g_ctrl_speed_left;
+extern volatile float g_ctrl_speed_right;
+extern volatile int16_t g_ctrl_fpos;
+extern volatile float g_ctrl_steering;
+extern volatile float g_ctrl_base_speed;
 extern volatile CarCtrlState g_ctrl_state;
 extern volatile uint32_t g_ctrl_elapsed_ms;
 

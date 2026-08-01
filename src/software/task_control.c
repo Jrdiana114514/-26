@@ -6,9 +6,9 @@
  *    sensor warm-up (20 s) -> wait for a debounced PA18 press -> follow line
  *    -> enable finish detection after 5 s -> stop on the next A marker.
  *
- *  The outer controller is a filtered PD controller.  Integral action is not
- *  used: the driver board already closes wheel speed internally, while outer
- *  integral wind-up made the discrete 8-channel line signal oscillate.
+ *  The outer controller reproduces Sun's weighted-position low-pass, direct
+ *  PD, black-count speed scheduling, large-offset slowdown, and line-loss
+ *  hold. Wheel commands remain mm/s targets for this car's driver-board PID.
  */
 
 #include "ti_msp_dl_config.h"
@@ -29,21 +29,15 @@
 extern SemaphoreHandle_t g_ctrlSyncSem;
 
 /* ---- Controller state (read by logger task) ---- */
-float g_ctrl_speed_left  = 0.0f;
-float g_ctrl_speed_right = 0.0f;
-float g_ctrl_err_left    = 0.0f;
-float g_ctrl_err_right   = 0.0f;
+volatile float g_ctrl_speed_left  = 0.0f;
+volatile float g_ctrl_speed_right = 0.0f;
+volatile int16_t g_ctrl_fpos      = 0;
+volatile float g_ctrl_steering    = 0.0f;
+volatile float g_ctrl_base_speed  = 0.0f;
 
 volatile CarCtrlState g_ctrl_state = CAR_CTRL_WARMUP;
 volatile uint32_t g_ctrl_elapsed_ms = 0U;
 
-/*
- * 140 mm/s is the source-guided PD validation speed.  Pololu's QTR guidance
- * recommends starting with a small base speed, then increasing it only after
- * the P/D response is stable.
- */
-#define LF_CRUISE_SPEED_MM_S          140.0f
-#define CONTROL_PERIOD_MS             10U
 #define LINE_SENSOR_WARMUP_MS         20000U
 #define BUTTON_DEBOUNCE_CYCLES        3U
 
@@ -64,6 +58,8 @@ static void publish_stop(void)
 {
     g_ctrl_speed_left = 0.0f;
     g_ctrl_speed_right = 0.0f;
+    g_ctrl_steering = 0.0f;
+    g_ctrl_base_speed = 0.0f;
     motor_send_stop();
 }
 
@@ -124,12 +120,12 @@ void vCarCtrlTask(void *pvParameters)
             LineFollowOutput output =
                 line_follow_step(&controller,
                                  line_mask,
-                                 line8_get_error(),
-                                 LF_CRUISE_SPEED_MM_S);
+                                 LINE_FOLLOW_CRUISE_SPEED_MM_S);
 
             g_ctrl_elapsed_ms = elapsed_ms(run_start_tick, now);
-            g_ctrl_err_left = controller.control_error * 1000.0f;
-            g_ctrl_err_right = -g_ctrl_err_left;
+            g_ctrl_fpos = output.filtered_position;
+            g_ctrl_steering = output.steering_mm_s;
+            g_ctrl_base_speed = output.base_speed_mm_s;
 
             if (line_finish_update(&finish_detector,
                                    output.kind,
@@ -163,6 +159,7 @@ void vCarCtrlTask(void *pvParameters)
             }
         }
 
-        vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
+        vTaskDelayUntil(&xLastWakeTime,
+                        pdMS_TO_TICKS(LINE_FOLLOW_CONTROL_PERIOD_MS));
     }
 }

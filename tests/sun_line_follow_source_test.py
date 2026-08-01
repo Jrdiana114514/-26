@@ -1,0 +1,51 @@
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = (ROOT / "src/include/line_follow_logic.h").read_text(encoding="utf-8")
+SOURCE = (ROOT / "src/software/line_follow_logic.c").read_text(encoding="utf-8")
+TASK = (ROOT / "src/software/task_control.c").read_text(encoding="utf-8")
+APP_TASKS = (ROOT / "src/include/app_tasks.h").read_text(encoding="utf-8")
+LOGGER = (ROOT / "src/software/task_indicator.c").read_text(encoding="utf-8")
+
+
+class SunLineFollowSourceContract(unittest.TestCase):
+    def test_reference_pd_tuning_points_are_explicit(self):
+        for token in (
+            "LINE_FOLLOW_FPOS_DEADBAND",
+            "LINE_FOLLOW_PD_GAIN_DIV",
+            "LINE_FOLLOW_PD_REF_SPEED",
+            "LINE_FOLLOW_POSITION_SIGN",
+        ):
+            self.assertIn(token, HEADER + SOURCE)
+
+    def test_controller_owns_reference_position_filter_state(self):
+        for field in ("filtered_position", "previous_position"):
+            self.assertIn(field, HEADER)
+
+    def test_step_uses_mask_not_legacy_weighted_average(self):
+        declaration = "line_follow_step(LineFollowController *controller,"
+        self.assertIn(declaration, HEADER)
+        self.assertNotIn("int16_t position_error", HEADER)
+        self.assertNotIn("line8_get_error(),", TASK)
+
+    def test_reference_speed_schedule_and_loss_hold_are_present(self):
+        self.assertIn("2.5f", HEADER + SOURCE)
+        self.assertIn("0.8f", HEADER + SOURCE)
+        self.assertIn("last_left_mm_s", HEADER + SOURCE)
+        self.assertIn("LINE_FOLLOW_LOST_STOP_CYCLES", HEADER + SOURCE)
+
+    def test_telemetry_names_reference_controller_channels(self):
+        combined = APP_TASKS + TASK + LOGGER
+        for channel in (
+            "g_ctrl_fpos",
+            "g_ctrl_steering",
+            "g_ctrl_base_speed",
+        ):
+            self.assertIn(channel, combined)
+        self.assertNotIn("g_ctrl_err_left", combined)
+
+
+if __name__ == "__main__":
+    unittest.main()

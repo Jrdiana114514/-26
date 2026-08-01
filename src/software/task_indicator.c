@@ -105,11 +105,14 @@ void vLoggerTask(void *pvParameters)
         /* Controller state */
         float ctrl_spdL = g_ctrl_speed_left;
         float ctrl_spdR = g_ctrl_speed_right;
-        float ctrl_errL = g_ctrl_err_left;
+        int16_t ctrl_fpos = g_ctrl_fpos;
+        float ctrl_steering = g_ctrl_steering;
+        float ctrl_base_speed = g_ctrl_base_speed;
 
         int n = snprintf(buf, sizeof(buf),
                          "[%lu.%03lus] state:%u run:%lums | "
-                         "line mask:0x%02X cnt:%u pos:%d err:%+d ctrl:%+.0f | "
+                         "line mask:0x%02X cnt:%u pos:%d err:%+d | "
+                         "fpos:%+d steer:%+.1f base:%.1f | "
                          "cmd L:%.0f R:%.0f | wheel L:%.0f R:%.0f | "
                          "d10 L:%+d R:%+d msync:%u\r\n",
                          secs, ms,
@@ -119,7 +122,9 @@ void vLoggerTask(void *pvParameters)
                          (unsigned int) line_cnt,
                          (int) line_pos,
                          (int) line_err,
-                         (double) ctrl_errL,
+                         (int) ctrl_fpos,
+                         (double) ctrl_steering,
+                         (double) ctrl_base_speed,
                          (double) ctrl_spdL, (double) ctrl_spdR,
                          (double) spdL_mm_s, (double) spdR_mm_s,
                          (int) enc10ms_left, (int) enc10ms_right,

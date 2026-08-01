@@ -1,17 +1,12 @@
 #include "include/line_follow_logic.h"
 
+#include <limits.h>
 #include <stddef.h>
+#include <string.h>
 
-#define LINE_FOLLOW_CENTER_DEADBAND     0.50f
-#define LINE_FOLLOW_KP_MM_S            14.0f
-#define LINE_FOLLOW_KD_MM_S            30.0f
-#define LINE_FOLLOW_MAX_CORRECTION      45.0f
-#define LINE_FOLLOW_CURVE_SLOWDOWN     16.0f
-#define LINE_FOLLOW_MIN_TRACK_SPEED    100.0f
-#define LINE_FOLLOW_MARKER_SPEED       140.0f
-#define LINE_FOLLOW_SEARCH_SPEED        60.0f
-#define LINE_FOLLOW_SEARCH_CORRECTION   20.0f
-#define LINE_FOLLOW_MAX_WHEEL_SPEED    500.0f
+static const int8_t k_sensor_weights[8] = {
+    -35, -25, -15, -5, 5, 15, 25, 35
+};
 
 static float clampf(float value, float low, float high)
 {
@@ -24,12 +19,12 @@ static float clampf(float value, float low, float high)
     return value;
 }
 
-static float absf(float value)
+static int16_t abs_i16(int16_t value)
 {
-    return (value < 0.0f) ? -value : value;
+    return (value < 0) ? (int16_t)-value : value;
 }
 
-static uint8_t count_active_sensors(uint8_t mask)
+static uint8_t count_black_sensors(uint8_t mask)
 {
     uint8_t count = 0U;
     while (mask != 0U) {
@@ -39,32 +34,79 @@ static uint8_t count_active_sensors(uint8_t mask)
     return count;
 }
 
+static LineFollowOutput stopped_output(LineFollowKind kind,
+                                       uint8_t black_count,
+                                       int16_t filtered_position)
+{
+    LineFollowOutput output = {
+        .left_mm_s = 0.0f,
+        .right_mm_s = 0.0f,
+        .base_speed_mm_s = 0.0f,
+        .steering_mm_s = 0.0f,
+        .filtered_position = filtered_position,
+        .black_count = black_count,
+        .kind = kind,
+        .should_stop = true,
+    };
+    return output;
+}
+
+static LineFollowOutput held_output(const LineFollowController *controller,
+                                    LineFollowKind kind,
+                                    uint8_t black_count)
+{
+    LineFollowOutput output = {
+        .left_mm_s = controller->last_left_mm_s,
+        .right_mm_s = controller->last_right_mm_s,
+        .base_speed_mm_s = controller->last_base_speed_mm_s,
+        .steering_mm_s = controller->last_steering_mm_s,
+        .filtered_position = controller->filtered_position,
+        .black_count = black_count,
+        .kind = kind,
+        .should_stop = false,
+    };
+    return output;
+}
+
+static void remember_output(LineFollowController *controller,
+                            const LineFollowOutput *output)
+{
+    controller->last_left_mm_s = output->left_mm_s;
+    controller->last_right_mm_s = output->right_mm_s;
+    controller->last_base_speed_mm_s = output->base_speed_mm_s;
+    controller->last_steering_mm_s = output->steering_mm_s;
+    controller->has_motion_command = true;
+}
+
 LineFollowKind line_follow_classify(uint8_t line_mask)
 {
-    if (line_mask == 0U) {
+    uint8_t black_count = count_black_sensors(line_mask);
+    if (black_count == 0U) {
         return LINE_FOLLOW_LOST;
     }
-
-    /*
-     * The normal 1.8 cm guide line covers only the central few probes.  The
-     * car crosses the 5 cm transverse A marker diagonally, so four active
-     * probes are sufficient. Normal line plus the known X8 false trigger has
-     * reached only three probes in testing.
-     */
-    if (count_active_sensors(line_mask) >= 4U) {
+    if (black_count >= 4U) {
         return LINE_FOLLOW_MARKER;
     }
-
     return LINE_FOLLOW_TRACK;
+}
+
+int16_t line_follow_weighted_position(uint8_t line_mask)
+{
+    int16_t weighted_sum = 0;
+    for (uint8_t i = 0U; i < 8U; ++i) {
+        if ((line_mask & (uint8_t)(1U << i)) != 0U) {
+            weighted_sum = (int16_t)(weighted_sum + k_sensor_weights[i]);
+        }
+    }
+    return (int16_t)(weighted_sum * 10 * LINE_FOLLOW_POSITION_SIGN);
 }
 
 void line_finish_reset(LineFinishDetector *detector)
 {
-    if (detector == NULL) {
-        return;
+    if (detector != NULL) {
+        detector->armed = false;
+        detector->marker_cycles = 0U;
     }
-
-    detector->armed = false;
 }
 
 bool line_finish_update(LineFinishDetector *detector,
@@ -75,119 +117,154 @@ bool line_finish_update(LineFinishDetector *detector,
         return false;
     }
 
-    if (run_elapsed_ms >= LINE_FINISH_MIN_RUN_MS) {
-        detector->armed = true;
+    if (run_elapsed_ms < LINE_FINISH_MIN_RUN_MS) {
+        detector->marker_cycles = 0U;
+        return false;
+    }
+    detector->armed = true;
+
+    if (kind != LINE_FOLLOW_MARKER) {
+        detector->marker_cycles = 0U;
+        return false;
     }
 
-    /*
-     * Each sensor bit has already passed the GPIO integrator debounce. Four
-     * simultaneous active probes are wider than the normal 1.8 cm line,
-     * so one classified marker sample is sufficient during a dynamic pass.
-     */
-    return detector->armed && kind == LINE_FOLLOW_MARKER;
+    if (detector->marker_cycles < UINT8_MAX) {
+        detector->marker_cycles++;
+    }
+    return detector->marker_cycles >= LINE_FINISH_CONFIRM_CYCLES;
 }
 
 void line_follow_reset(LineFollowController *controller)
 {
-    if (controller == NULL) {
-        return;
+    if (controller != NULL) {
+        memset(controller, 0, sizeof(*controller));
     }
-
-    controller->control_error = 0.0f;
-    controller->previous_error = 0.0f;
-    controller->lost_cycles = 0U;
 }
 
 LineFollowOutput line_follow_step(LineFollowController *controller,
                                   uint8_t line_mask,
-                                  int16_t position_error,
                                   float cruise_speed_mm_s)
 {
+    uint8_t black_count = count_black_sensors(line_mask);
+    LineFollowKind kind = line_follow_classify(line_mask);
+
+    if (controller == NULL) {
+        return stopped_output(kind, black_count, 0);
+    }
+
+    cruise_speed_mm_s = clampf(cruise_speed_mm_s,
+                               0.0f,
+                               LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S);
+
+    if (black_count == 0U) {
+        if (controller->lost_cycles < UINT16_MAX) {
+            controller->lost_cycles++;
+        }
+        if (controller->lost_cycles >= LINE_FOLLOW_LOST_STOP_CYCLES) {
+            return stopped_output(kind,
+                                  black_count,
+                                  controller->filtered_position);
+        }
+        return held_output(controller, kind, black_count);
+    }
+
+    /*
+     * All-black patches keep the last valid command and do not age the loss
+     * timeout. From reset, cross the start marker conservatively at 0.8x;
+     * Sun's direct-PWM car used a separate 120 ms full-power start boost.
+     */
+    if (black_count == 8U) {
+        if (controller->has_motion_command) {
+            return held_output(controller, kind, black_count);
+        }
+
+        LineFollowOutput start_marker = {
+            .left_mm_s = cruise_speed_mm_s *
+                         LINE_FOLLOW_MULTI_SPEED_MULTIPLIER,
+            .right_mm_s = cruise_speed_mm_s *
+                          LINE_FOLLOW_MULTI_SPEED_MULTIPLIER,
+            .base_speed_mm_s = cruise_speed_mm_s *
+                               LINE_FOLLOW_MULTI_SPEED_MULTIPLIER,
+            .steering_mm_s = 0.0f,
+            .filtered_position = controller->filtered_position,
+            .black_count = black_count,
+            .kind = kind,
+            .should_stop = false,
+        };
+        remember_output(controller, &start_marker);
+        return start_marker;
+    }
+
+    /* Reference code decays a previous loss one count per valid sample. */
+    if (controller->lost_cycles > 0U) {
+        controller->lost_cycles--;
+    }
+
+    int16_t raw_position = line_follow_weighted_position(line_mask);
+    int16_t alpha = (black_count >= 3U) ? 2 : 3;
+    controller->filtered_position = (int16_t)(
+        ((10 - alpha) * controller->filtered_position +
+         alpha * raw_position) / 10);
+
+    float base_speed = cruise_speed_mm_s;
+    if (black_count <= 1U) {
+        base_speed = cruise_speed_mm_s *
+                     LINE_FOLLOW_SINGLE_SPEED_MULTIPLIER;
+    } else if (black_count >= 4U) {
+        base_speed = cruise_speed_mm_s *
+                     LINE_FOLLOW_MULTI_SPEED_MULTIPLIER;
+    }
+
+    int16_t abs_position = abs_i16(controller->filtered_position);
+    if (abs_position > LINE_FOLLOW_SLOW_FPOS_START) {
+        int16_t range = LINE_FOLLOW_SLOW_FPOS_FULL -
+                        LINE_FOLLOW_SLOW_FPOS_START;
+        int16_t over = abs_position - LINE_FOLLOW_SLOW_FPOS_START;
+        if (over > range) {
+            over = range;
+        }
+        base_speed -= base_speed * (float)over *
+                      LINE_FOLLOW_SLOW_MAX_RATIO / (float)range;
+    }
+
+    int16_t proportional = controller->filtered_position;
+    if (proportional > -LINE_FOLLOW_FPOS_DEADBAND &&
+        proportional < LINE_FOLLOW_FPOS_DEADBAND) {
+        proportional = 0;
+    }
+    int16_t derivative = (int16_t)(controller->filtered_position -
+                                   controller->previous_position);
+    controller->previous_position = controller->filtered_position;
+
+    float steering_gain_speed =
+        (base_speed > cruise_speed_mm_s) ? cruise_speed_mm_s : base_speed;
+    float steering = ((float)proportional * 0.2f +
+                      (float)derivative * 0.3f) *
+                     steering_gain_speed /
+                     LINE_FOLLOW_PD_REF_SPEED /
+                     LINE_FOLLOW_PD_GAIN_DIV;
+
+    float steering_limit = base_speed * (4.0f / 3.0f);
+    if (steering_limit < 20.0f) {
+        steering_limit = 20.0f;
+    }
+    steering = clampf(steering, -steering_limit, steering_limit);
+
     LineFollowOutput output = {
-        .left_mm_s = 0.0f,
-        .right_mm_s = 0.0f,
-        .kind = line_follow_classify(line_mask),
+        .left_mm_s = clampf(base_speed + steering,
+                            -LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S,
+                            LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S),
+        .right_mm_s = clampf(base_speed - steering,
+                             -LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S,
+                             LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S),
+        .base_speed_mm_s = base_speed,
+        .steering_mm_s = steering,
+        .filtered_position = controller->filtered_position,
+        .black_count = black_count,
+        .kind = kind,
         .should_stop = false,
     };
 
-    if (controller == NULL) {
-        output.should_stop = true;
-        return output;
-    }
-
-    cruise_speed_mm_s =
-        clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
-
-    if (output.kind == LINE_FOLLOW_MARKER) {
-        float marker_speed =
-            clampf(cruise_speed_mm_s, 0.0f, LINE_FOLLOW_MARKER_SPEED);
-        controller->lost_cycles = 0U;
-        controller->control_error = 0.0f;
-        controller->previous_error = 0.0f;
-        output.left_mm_s = marker_speed;
-        output.right_mm_s = marker_speed;
-        return output;
-    }
-
-    if (output.kind == LINE_FOLLOW_LOST) {
-        controller->lost_cycles++;
-        if (controller->lost_cycles >= LINE_FOLLOW_LOST_STOP_CYCLES) {
-            output.should_stop = true;
-            return output;
-        }
-
-        float correction = 0.0f;
-        if (controller->control_error < -0.1f) {
-            correction = -LINE_FOLLOW_SEARCH_CORRECTION;
-        } else if (controller->control_error > 0.1f) {
-            correction = LINE_FOLLOW_SEARCH_CORRECTION;
-        }
-
-        output.left_mm_s = LINE_FOLLOW_SEARCH_SPEED + correction;
-        output.right_mm_s = LINE_FOLLOW_SEARCH_SPEED - correction;
-        return output;
-    }
-
-    controller->lost_cycles = 0U;
-
-    float raw_error = (float)position_error / 1000.0f;
-    controller->control_error =
-        (absf(raw_error) <= LINE_FOLLOW_CENTER_DEADBAND) ? 0.0f : raw_error;
-
-    /*
-     * Direct PD follows the structure used by Pololu's documented QTR line
-     * follower and 3pi+ example.  The derivative is deliberately taken from
-     * the current position error so it can cancel a turn as the line returns
-     * to center instead of adding another low-pass delay.
-     *
-     * https://pololu.github.io/qtr-sensors-arduino/md_usage.html#pid-control
-     * https://github.com/pololu/pololu-3pi-2040-robot/blob/master/micropython_demo/line_follower.py
-     */
-    float derivative =
-        controller->control_error - controller->previous_error;
-    controller->previous_error = controller->control_error;
-
-    float base_speed = cruise_speed_mm_s -
-        LINE_FOLLOW_CURVE_SLOWDOWN * absf(controller->control_error);
-    float minimum_track_speed =
-        clampf(LINE_FOLLOW_MIN_TRACK_SPEED, 0.0f, cruise_speed_mm_s);
-    base_speed =
-        clampf(base_speed, minimum_track_speed, cruise_speed_mm_s);
-
-    float correction =
-        LINE_FOLLOW_KP_MM_S * controller->control_error +
-        LINE_FOLLOW_KD_MM_S * derivative;
-    correction = clampf(correction,
-                        -LINE_FOLLOW_MAX_CORRECTION,
-                        LINE_FOLLOW_MAX_CORRECTION);
-
-    /*
-     * Negative error: line is on the left, so slow the left wheel and speed
-     * up the right wheel to steer left. Positive error does the opposite.
-     */
-    output.left_mm_s =
-        clampf(base_speed + correction, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
-    output.right_mm_s =
-        clampf(base_speed - correction, 0.0f, LINE_FOLLOW_MAX_WHEEL_SPEED);
+    remember_output(controller, &output);
     return output;
 }

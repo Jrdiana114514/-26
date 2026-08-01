@@ -14,6 +14,8 @@ Debug/
 
 # ===== Generated files =====
 README.html
+__pycache__/
+*.pyc
 
 # ===== IDE / Editor =====
 *.swp
