@@ -25,7 +25,9 @@ def function_body(source: str, signature: str) -> str:
 class MotorUartTxSourceTest(unittest.TestCase):
     def test_speed_command_waits_for_fifo_space_not_uart_idle(self) -> None:
         source = MOTOR_DRIVER.read_text(encoding="utf-8")
-        body = function_body(source, "static void motor_uart_send(const char *s)")
+        body = function_body(
+            source, "static void motor_uart_send_locked(const char *s)"
+        )
 
         self.assertIn("DL_UART_Main_transmitDataBlocking", body)
         self.assertNotIn("DL_UART_Main_isBusy", body)
