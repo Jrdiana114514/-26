@@ -100,7 +100,7 @@ static void test_speed_schedule_uses_black_count(void)
 
     LineFollowOutput single =
         line_follow_step(&controller, 0x10U, 160.0f);
-    assert(nearly_equal(single.base_speed_mm_s, 400.0f));
+    assert(nearly_equal(single.base_speed_mm_s, 160.0f));
 
     line_follow_reset(&controller);
     LineFollowOutput normal =

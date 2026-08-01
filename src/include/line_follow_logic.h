@@ -19,23 +19,23 @@ extern "C" {
 #endif
 
 /* First parameters to tune on the car. Keep them together. */
-#define LINE_FOLLOW_CRUISE_SPEED_MM_S       160.0f
+#define LINE_FOLLOW_CRUISE_SPEED_MM_S       120.0f
 #define LINE_FOLLOW_POSITION_SIGN             1
 #define LINE_FOLLOW_FPOS_DEADBAND             60
 #define LINE_FOLLOW_PD_REF_SPEED            40.0f
-#define LINE_FOLLOW_PD_GAIN_DIV              4.0f
+#define LINE_FOLLOW_PD_GAIN_DIV              3.0f
 
 /* Reference speed scheduling, expressed as ratios so mm/s remains coherent. */
-#define LINE_FOLLOW_SINGLE_SPEED_MULTIPLIER   2.5f
+#define LINE_FOLLOW_SINGLE_SPEED_MULTIPLIER   1.0f
 #define LINE_FOLLOW_MULTI_SPEED_MULTIPLIER    0.8f
 #define LINE_FOLLOW_SLOW_FPOS_START           200
 #define LINE_FOLLOW_SLOW_FPOS_FULL            600
 #define LINE_FOLLOW_SLOW_MAX_RATIO           0.35f
 #define LINE_FOLLOW_MAX_WHEEL_SPEED_MM_S     500.0f
 
-/* The reference timeout is about 1 s. This car's controller runs at 100 Hz. */
+/* Stop promptly during track testing instead of holding a lost line for 1 s. */
 #define LINE_FOLLOW_CONTROL_PERIOD_MS          10U
-#define LINE_FOLLOW_LOST_TIMEOUT_MS          1000U
+#define LINE_FOLLOW_LOST_TIMEOUT_MS           200U
 #define LINE_FOLLOW_LOST_STOP_CYCLES \
     (LINE_FOLLOW_LOST_TIMEOUT_MS / LINE_FOLLOW_CONTROL_PERIOD_MS)
 

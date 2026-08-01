@@ -30,8 +30,19 @@ class SunLineFollowSourceContract(unittest.TestCase):
         self.assertNotIn("int16_t position_error", HEADER)
         self.assertNotIn("line8_get_error(),", TASK)
 
-    def test_reference_speed_schedule_and_loss_hold_are_present(self):
-        self.assertIn("2.5f", HEADER + SOURCE)
+    def test_track_test_tuning_avoids_single_sensor_speed_jump(self):
+        self.assertRegex(
+            HEADER,
+            r"#define\s+LINE_FOLLOW_CRUISE_SPEED_MM_S\s+120\.0f",
+        )
+        self.assertRegex(
+            HEADER,
+            r"#define\s+LINE_FOLLOW_SINGLE_SPEED_MULTIPLIER\s+1\.0f",
+        )
+        self.assertRegex(
+            HEADER,
+            r"#define\s+LINE_FOLLOW_LOST_TIMEOUT_MS\s+200U",
+        )
         self.assertIn("0.8f", HEADER + SOURCE)
         self.assertIn("last_left_mm_s", HEADER + SOURCE)
         self.assertIn("LINE_FOLLOW_LOST_STOP_CYCLES", HEADER + SOURCE)
